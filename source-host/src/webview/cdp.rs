@@ -84,7 +84,7 @@ impl Cdp {
                     },
                     message = socket.next() => match message {
                         Some(Ok(Message::Text(text))) => {
-                            let Ok(value) = serde_json::from_str::<Value>(&text) else { break };
+                            let Ok(value) = parse_message(&text) else { break };
                             route(value,&mut pending,&mut sessions);
                         }
                         Some(Ok(Message::Close(_)) | Err(_)) | None => break,
@@ -150,6 +150,99 @@ impl Cdp {
     }
 }
 
+fn hex4(bytes: &[u8]) -> Option<u16> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let mut value = 0_u16;
+    for &byte in &bytes[..4] {
+        let digit = match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'f' => byte - b'a' + 10,
+            b'A'..=b'F' => byte - b'A' + 10,
+            _ => return None,
+        };
+        value = (value << 4) | u16::from(digit);
+    }
+    Some(value)
+}
+
+fn sanitize_surrogates(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = String::new();
+    let mut in_string = false;
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if !in_string {
+            if byte == b'"' {
+                in_string = true;
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = false;
+            i += 1;
+            continue;
+        }
+        if byte != b'\\' {
+            i += 1;
+            continue;
+        }
+        if i + 1 >= bytes.len() {
+            break;
+        }
+        if bytes[i + 1] != b'u' {
+            i += 2;
+            continue;
+        }
+        let Some(code) = hex4(bytes.get(i + 2..).unwrap_or_default()) else {
+            i += 2;
+            continue;
+        };
+        if (0xD800..=0xDBFF).contains(&code) {
+            if bytes.get(i + 6..i + 8) == Some(b"\\u")
+                && hex4(bytes.get(i + 8..).unwrap_or_default())
+                    .is_some_and(|low| (0xDC00..=0xDFFF).contains(&low))
+            {
+                i += 12;
+                continue;
+            }
+            if out.is_empty() {
+                out.reserve(text.len());
+            }
+            out.push_str(&text[start..i]);
+            out.push_str("\\uFFFD");
+            i += 6;
+            start = i;
+        } else if (0xDC00..=0xDFFF).contains(&code) {
+            if out.is_empty() {
+                out.reserve(text.len());
+            }
+            out.push_str(&text[start..i]);
+            out.push_str("\\uFFFD");
+            i += 6;
+            start = i;
+        } else {
+            i += 6;
+        }
+    }
+    if start == 0 {
+        return None;
+    }
+    out.push_str(&text[start..]);
+    Some(out)
+}
+
+fn parse_message(text: &str) -> std::result::Result<Value, serde_json::Error> {
+    serde_json::from_str(text).or_else(|err| match sanitize_surrogates(text) {
+        Some(sanitized) => serde_json::from_str(&sanitized),
+        None => Err(err),
+    })
+}
+
 fn route(
     mut event: Value,
     pending: &mut HashMap<u64, Reply>,
@@ -213,5 +306,42 @@ mod tests {
             assert!(closed.is_cancelled());
             assert!(rx.try_recv().is_err());
         }
+    }
+
+    #[test]
+    fn parses_cdp_messages_with_lone_surrogates() {
+        let raw = concat!(
+            r#"{"method":"Fetch.requestPaused","params":{"#,
+            r#""a":"\uD83D","#,
+            r#""b":"\uDC00","#,
+            r#""pair":"\uD83D\uDE00","#,
+            r#""hhl":"\uD83D\uD83D\uDE00","#,
+            r#""hh":"\uD83D\uD83E","#,
+            r#""escaped":"\\uD800","#,
+            r#""quote":"\"x\uD800\"","#,
+            r#""utf8":"日本語\uD800é","#,
+            r#""ok":"plain"}}"#,
+        );
+        let parsed = parse_message(raw).unwrap();
+        assert_eq!(parsed["params"]["a"], "\u{FFFD}");
+        assert_eq!(parsed["params"]["b"], "\u{FFFD}");
+        assert_eq!(parsed["params"]["pair"], "\u{1F600}");
+        assert_eq!(parsed["params"]["hhl"], "\u{FFFD}\u{1F600}");
+        assert_eq!(parsed["params"]["hh"], "\u{FFFD}\u{FFFD}");
+        assert_eq!(parsed["params"]["escaped"], r"\uD800");
+        assert_eq!(parsed["params"]["quote"], "\"x\u{FFFD}\"");
+        assert_eq!(parsed["params"]["utf8"], "日本語\u{FFFD}é");
+        assert_eq!(parsed["params"]["ok"], "plain");
+
+        for invalid in [
+            r#"{"a":"\u12"}"#,
+            r#"{"a":"\uZZZZ"}"#,
+            r#"{"a":"\"#,
+            "{\"a\":\"\\é\"}",
+            r#"{"a":"\uD800"#,
+        ] {
+            assert!(parse_message(invalid).is_err(), "{invalid}");
+        }
+        assert!(sanitize_surrogates(r#"{"a":"plain"}"#).is_none());
     }
 }
