@@ -1,30 +1,37 @@
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use axum::serve::ListenerExt;
 use suwayomi_core::bootstrap::{self, Overrides, Running};
 use tokio::net::{TcpListener, TcpSocket};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+#[cfg(target_os = "windows")]
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio_util::sync::CancellationToken;
+#[cfg(target_os = "windows")]
 use winit::event_loop::EventLoopProxy;
 
 use crate::Error;
 use crate::instance::ActivePort;
+#[cfg(target_os = "windows")]
 use crate::tray::UserEvent;
 
 const MAX_BLOCKING_THREADS: usize = 32;
 const HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 const BACKGROUND_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServerCommand {
     Restart,
     Quit,
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ServerEvent {
     Starting,
@@ -35,11 +42,13 @@ pub(crate) enum ServerEvent {
     Exited,
 }
 
+#[cfg(target_os = "windows")]
 pub(crate) struct Handle {
     commands: UnboundedSender<ServerCommand>,
     thread: Option<JoinHandle<Result<(), Error>>>,
 }
 
+#[cfg(target_os = "windows")]
 impl Handle {
     pub(crate) fn send(&self, command: ServerCommand) -> bool {
         self.commands.send(command).is_ok()
@@ -61,6 +70,7 @@ impl Handle {
 }
 
 enum Notifier {
+    #[cfg(target_os = "windows")]
     Tray(EventLoopProxy<UserEvent>),
     Headless,
     #[cfg(test)]
@@ -70,6 +80,7 @@ enum Notifier {
 impl Notifier {
     fn has_ui(&self) -> bool {
         match self {
+            #[cfg(target_os = "windows")]
             Self::Tray(_) => true,
             Self::Headless => false,
             #[cfg(test)]
@@ -79,8 +90,12 @@ impl Notifier {
 
     fn emit(&self, event: ServerEvent) -> bool {
         match self {
+            #[cfg(target_os = "windows")]
             Self::Tray(proxy) => proxy.send_event(UserEvent::Server(event)).is_ok(),
-            Self::Headless => true,
+            Self::Headless => {
+                drop(event);
+                true
+            }
             #[cfg(test)]
             Self::Test(sender) => sender.send(event).is_ok(),
         }
@@ -105,6 +120,7 @@ enum WaitOutcome {
     Quit,
 }
 
+#[cfg(target_os = "windows")]
 pub(crate) fn spawn(
     settings: Overrides,
     root: PathBuf,

@@ -20,6 +20,7 @@ pub(crate) struct Primary;
 
 pub(crate) enum Launch {
     Primary(Primary),
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     Secondary,
 }
 

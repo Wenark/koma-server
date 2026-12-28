@@ -9,13 +9,16 @@ use suwayomi_core::bootstrap::{self, BootError, BrowserLaunch, Overrides};
 mod allocator;
 mod instance;
 mod server;
+#[cfg(target_os = "windows")]
 mod tray;
 
 pub(crate) enum Error {
     Bootstrap(BootError),
     Bind(io::Error),
     Serve(io::Error),
+    #[cfg(target_os = "windows")]
     Tray(String),
+    #[cfg(target_os = "windows")]
     Thread(String),
     Instance(String),
 }
@@ -26,7 +29,9 @@ impl fmt::Display for Error {
             Self::Bootstrap(error) => write!(formatter, "{error}"),
             Self::Bind(error) => write!(formatter, "binding the port: {error}"),
             Self::Serve(error) => write!(formatter, "serving: {error}"),
+            #[cfg(target_os = "windows")]
             Self::Tray(error) => write!(formatter, "tray: {error}"),
+            #[cfg(target_os = "windows")]
             Self::Thread(error) => write!(formatter, "{error}"),
             Self::Instance(error) => write!(formatter, "single-instance lock: {error}"),
         }
@@ -44,7 +49,9 @@ impl std::error::Error for Error {
         match self {
             Self::Bootstrap(error) => Some(error),
             Self::Bind(error) | Self::Serve(error) => Some(error),
-            Self::Tray(_) | Self::Thread(_) | Self::Instance(_) => None,
+            #[cfg(target_os = "windows")]
+            Self::Tray(_) | Self::Thread(_) => None,
+            Self::Instance(_) => None,
         }
     }
 }
@@ -75,6 +82,7 @@ fn install_panic_hook() {
     }));
 }
 
+#[cfg(target_os = "windows")]
 fn tray_enabled(args: &[String]) -> bool {
     !args.iter().any(|arg| arg == "--no-tray")
 }
@@ -104,11 +112,11 @@ fn main() -> Result<(), Error> {
             return Ok(());
         }
     };
+    #[cfg(target_os = "windows")]
     if tray_enabled(&args) {
-        tray::run(settings, root)
-    } else {
-        server::run_headless(settings, root)
+        return tray::run(settings, root);
     }
+    server::run_headless(settings, root)
 }
 
 pub(crate) fn log_warning(root: &Path, message: &str) {
