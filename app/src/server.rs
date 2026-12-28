@@ -1,5 +1,6 @@
 use std::io;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use winit::event_loop::EventLoopProxy;
 
 use crate::Error;
+use crate::instance::ActivePort;
 use crate::tray::UserEvent;
 
 const MAX_BLOCKING_THREADS: usize = 32;
@@ -105,6 +107,7 @@ enum WaitOutcome {
 
 pub(crate) fn spawn(
     settings: Overrides,
+    root: PathBuf,
     proxy: EventLoopProxy<UserEvent>,
 ) -> Result<Handle, Error> {
     let (commands, receiver) = mpsc::unbounded_channel();
@@ -114,7 +117,7 @@ pub(crate) fn spawn(
         .spawn(move || {
             let notifier = Notifier::Tray(proxy);
             let result = match runtime() {
-                Ok(runtime) => runtime.block_on(supervise(settings, receiver, notifier)),
+                Ok(runtime) => runtime.block_on(supervise(settings, root, receiver, notifier)),
                 Err(error) => Err(Error::Serve(error)),
             };
             let _ = exit_proxy.send_event(UserEvent::Server(ServerEvent::Exited));
@@ -127,11 +130,11 @@ pub(crate) fn spawn(
     })
 }
 
-pub(crate) fn run_headless(settings: Overrides) -> Result<(), Error> {
+pub(crate) fn run_headless(settings: Overrides, root: PathBuf) -> Result<(), Error> {
     let runtime = runtime().map_err(Error::Serve)?;
     let (commands, receiver) = mpsc::unbounded_channel();
     let _commands_guard = commands;
-    runtime.block_on(supervise(settings, receiver, Notifier::Headless))
+    runtime.block_on(supervise(settings, root, receiver, Notifier::Headless))
 }
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
@@ -144,6 +147,7 @@ fn runtime() -> io::Result<tokio::runtime::Runtime> {
 
 async fn supervise(
     settings: Overrides,
+    root: PathBuf,
     mut commands: UnboundedReceiver<ServerCommand>,
     notifier: Notifier,
 ) -> Result<(), Error> {
@@ -164,6 +168,7 @@ async fn supervise(
         }
         match run_once(
             settings.clone(),
+            &root,
             &mut commands,
             &quit,
             &notifier,
@@ -295,6 +300,7 @@ async fn prepare_running(
 
 async fn run_once(
     settings: Overrides,
+    root: &Path,
     commands: &mut UnboundedReceiver<ServerCommand>,
     quit: &CancellationToken,
     notifier: &Notifier,
@@ -304,6 +310,7 @@ async fn run_once(
         Prepared::Ready { running, listener } => (*running, listener),
         Prepared::Outcome(outcome) => return outcome,
     };
+    let _active_port = ActivePort::write(root, running.port);
     #[cfg(feature = "mimalloc")]
     running.start_background_with_idle_sweep(crate::allocator::collect);
     #[cfg(not(feature = "mimalloc"))]
@@ -492,21 +499,32 @@ mod tests {
             format!("{}initialOpenInBrowserEnabled", suwayomi_config::PREFIX),
             "false".to_owned(),
         );
+        let cleanup_root = root.clone();
         let (command_sender, command_receiver) = mpsc::unbounded_channel();
         let (event_sender, mut event_receiver) = mpsc::unbounded_channel();
         runtime.block_on(async move {
             let task = tokio::spawn(supervise(
                 settings,
+                root.clone(),
                 command_receiver,
                 Notifier::Test(event_sender),
             ));
             let first_port = next_running(&mut event_receiver).await;
             assert_eq!(first_port, port);
+            assert_eq!(
+                std::fs::read_to_string(root.join("active.port")).expect("active port"),
+                port.to_string()
+            );
             command_sender
                 .send(ServerCommand::Restart)
                 .expect("restart command");
             let second_port = next_running(&mut event_receiver).await;
             assert_eq!(second_port, port);
+            assert_eq!(
+                std::fs::read_to_string(root.join("active.port"))
+                    .expect("active port after restart"),
+                port.to_string()
+            );
             let stream = tokio::net::TcpStream::connect(("127.0.0.1", second_port))
                 .await
                 .expect("connect to restarted server");
@@ -517,8 +535,9 @@ mod tests {
             task.await
                 .expect("supervisor task")
                 .expect("clean supervisor quit");
+            assert!(!root.join("active.port").exists());
         });
-        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(cleanup_root);
     }
 
     async fn next_running(events: &mut UnboundedReceiver<ServerEvent>) -> u16 {

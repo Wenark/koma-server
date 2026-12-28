@@ -20,6 +20,7 @@ image = { version = "0.25", default-features = false, features = ["png", "ico"] 
 libmimalloc-sys = { version = "=0.1.49", optional = true, features = ["extended"] }
 mimalloc = { version = "0.1.52", optional = true, features = ["no_thp"] }
 open = "5"
+serde_json = { workspace = true }
 suwayomi-config = { workspace = true }
 suwayomi-core = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
@@ -29,6 +30,10 @@ winit = "0.30"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+sha2 = { workspace = true }
+single-instance = "0.3.3"
 
 [lints.rust]
 unsafe_code = "deny"

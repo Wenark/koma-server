@@ -28,9 +28,9 @@ enum TrayRun {
 }
 
 pub(crate) fn run(settings: Overrides, root: PathBuf) -> Result<(), Error> {
-    match run_tray(settings.clone(), root) {
+    match run_tray(settings.clone(), root.clone()) {
         TrayRun::Finished(result) => result,
-        TrayRun::Unavailable => server::run_headless(settings),
+        TrayRun::Unavailable => server::run_headless(settings, root),
     }
 }
 
@@ -234,7 +234,7 @@ impl TrayApp {
             event_loop.exit();
             return;
         }
-        match server::spawn(self.settings.clone(), self.proxy.clone()) {
+        match server::spawn(self.settings.clone(), self.root.clone(), self.proxy.clone()) {
             Ok(server) => self.server = Some(server),
             Err(error) => {
                 crate::log_warning(

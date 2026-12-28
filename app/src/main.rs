@@ -7,6 +7,7 @@ use suwayomi_core::bootstrap::{self, BootError, BrowserLaunch, Overrides};
 
 #[cfg(feature = "mimalloc")]
 mod allocator;
+mod instance;
 mod server;
 mod tray;
 
@@ -16,6 +17,7 @@ pub(crate) enum Error {
     Serve(io::Error),
     Tray(String),
     Thread(String),
+    Instance(String),
 }
 
 impl fmt::Display for Error {
@@ -26,6 +28,7 @@ impl fmt::Display for Error {
             Self::Serve(error) => write!(formatter, "serving: {error}"),
             Self::Tray(error) => write!(formatter, "tray: {error}"),
             Self::Thread(error) => write!(formatter, "{error}"),
+            Self::Instance(error) => write!(formatter, "single-instance lock: {error}"),
         }
     }
 }
@@ -41,7 +44,7 @@ impl std::error::Error for Error {
         match self {
             Self::Bootstrap(error) => Some(error),
             Self::Bind(error) | Self::Serve(error) => Some(error),
-            Self::Tray(_) | Self::Thread(_) => None,
+            Self::Tray(_) | Self::Thread(_) | Self::Instance(_) => None,
         }
     }
 }
@@ -72,8 +75,8 @@ fn install_panic_hook() {
     }));
 }
 
-fn tray_enabled() -> bool {
-    !std::env::args().skip(1).any(|arg| arg == "--no-tray")
+fn tray_enabled(args: &[String]) -> bool {
+    !args.iter().any(|arg| arg == "--no-tray")
 }
 
 fn startup_settings() -> (Overrides, PathBuf) {
@@ -90,10 +93,21 @@ fn main() -> Result<(), Error> {
     #[cfg(feature = "mimalloc")]
     allocator::configure();
     let (settings, root) = startup_settings();
-    if tray_enabled() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let _primary = match instance::acquire(&root)? {
+        instance::Launch::Primary(guard) => {
+            instance::clear_active_port(&root);
+            guard
+        }
+        instance::Launch::Secondary => {
+            instance::handoff(&root, &settings, &args);
+            return Ok(());
+        }
+    };
+    if tray_enabled(&args) {
         tray::run(settings, root)
     } else {
-        server::run_headless(settings)
+        server::run_headless(settings, root)
     }
 }
 

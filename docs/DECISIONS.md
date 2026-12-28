@@ -35,8 +35,8 @@ Consequences: H2 support ends at cutover.
 ## ADR-006: Scope
 Status: accepted (2026-12-04), amended 2026-12-28
 Context: The tray and KCEF are desktop/browser extras.
-Decision: Keep downloads, trackers, KOReader sync, OPDS, backups and WebUI hosting. KCEF/WebView moves with the extension host (ADR-001). The Windows app binary keeps an optional system tray (`--no-tray` disables it) as presentation only, with status/actions and an in-process server supervisor for restart and quit. Core crates stay tray-free. Tray initialization failure logs a warning and falls back to headless serving; it never cancels server shutdown or exit. `TaskbarCreated` icon recovery is delegated to `tray-icon`, and browser auto-open runs only on the first start.
-Consequences: The core has no tray icon. No autostart, single-instance or update UI yet.
+Decision: Keep downloads, trackers, KOReader sync, OPDS, backups and WebUI hosting. KCEF/WebView moves with the extension host (ADR-001). The Windows app binary keeps an optional system tray (`--no-tray` disables it) as presentation only, with status/actions and an in-process server supervisor for restart and quit. Core crates stay tray-free. Tray initialization failure logs a warning and falls back to headless serving; it never cancels server shutdown or exit. `TaskbarCreated` icon recovery is delegated to `tray-icon`, and browser auto-open runs only on the first start. On Windows, startup takes a named mutex keyed by the canonical `rootDir` before tray creation or port binding; a secondary launch reads `<rootDir>/active.port` (falling back to the configured port), opens `http://127.0.0.1:<port>` unless `--no-browser` or `--autostart` is passed, and exits 0 without creating a tray or binding the port.
+Consequences: The core has no tray icon. The primary writes `active.port` once its listener is bound and removes it on shutdown. No autostart or update UI yet.
 
 ## ADR-007: Targets
 Status: accepted (2026-12-04)
