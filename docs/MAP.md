@@ -5,7 +5,7 @@ Branch: `rust-port` (ADR-014). Measured state: `rust/PORT_MAP.md` (`rust-anythin
 
 ## Decisions (rust/DECISIONS.md)
 - ADR-001 extension host sidecar · ADR-002 HTTP server shape · ADR-003 equivalence bar · ADR-004 compatibility surface
-- ADR-005 Turso + H2 migration · ADR-006 scope (no tray) · ADR-007 targets · ADR-008 checkpoints/shadow
+- ADR-005 Turso + H2 migration · ADR-006 scope (optional Windows tray) · ADR-007 targets · ADR-008 checkpoints/shadow
 - ADR-009 turso crate · ADR-010 drop Postgres · ADR-011 extension host RPC · ADR-012 Rust stack · ADR-013 bulk agent · ADR-014 git
 - ADR-015 ledger is Kotlin · ADR-016 route inventory · ADR-017 fixtures · ADR-018 wave plan · ADR-019 HOCON · ADR-020 GraphQL bar
 - ADR-021 proof model · ADR-022 data core in one piece
@@ -69,7 +69,7 @@ States: open · claimed by <session> <date> · done (gate, replay).
 | Unit | Source | State |
 | --- | --- | --- |
 | graphql-api | graphql/{queries,mutations,subscriptions,types,dataLoaders,server} | done 2026-12-05, not wired (ADR-022) → `rust/core/src/graphql`: roots in `api_*` registered in `schema.rs`; root fields match Kotlin (`schema_root_fields_match_kotlin_schema`); descriptions/deprecations match (`schema_metadata_matches_kotlin_fixture`); real playground page; BasicAuth CSRF compares session token with cookie; manga/chapter roots queue updates, refresh thumbnails, run KOReader push/pull, honour downloadAsCbz; real WebInterfaceManager. Type system matches recorded introspection c008 except 9 async-graphql built-ins (graphql-java @defer / @experimental_disableErrorPropagation, @deprecated signature, extra ID scalar), pinned in `introspection_parity_tests.rs`; c008 replay stays a mismatch until you decide. Left: APK install/uninstall/update and stores without a signature return "requires the extension host"; WebUI update-check scheduling |
-| webui-server-util | server/util (WebUI download/serve), server/ (Javalin setup) | non-HTTP part done 2026-12-05 → `rust/core/src/webui` (flavors, version checks, download/extract, subpath, app mutex, socks). Left: CEF, tray, browser (ADR-006), Javalin setup (front door) |
+| webui-server-util | server/util (WebUI download/serve), server/ (Javalin setup) | non-HTTP part done 2026-12-05 → `rust/core/src/webui` (flavors, version checks, download/extract, subpath, app mutex, socks). Left: CEF (ADR-006), Javalin setup (front door) |
 | h2-migration | one-time H2 → Turso tool (ADR-005) | open |
 | http-cache | post-cutover (ADR-032) | done 2026-12-06 → WASM instance pool with saved preferences, auth shortcut for NONE/BASIC_AUTH, image fetch dedup, text-only compression, ETag/304 + Cache-Control on WebUI files and thumbnails, thumbnail resizing; replay 553/554 before the c247 vary edit |
 | cloudflare-bypass | network/interceptor/CloudflareInterceptor.kt (ADR-031) | done 2026-12-06 → `rust/core/src/source/host_http.rs`: FlareSolverr-compatible solve for every WASM extension request, per-host cookies and user agent, one solve per host, response fallback; 7 unit tests against a local mock site and solver; replay 554/554. Left: live check against a real FlareSolverr/Byparr. Cookie persistence is covered by ADR-041 |
@@ -85,6 +85,7 @@ States: open · claimed by <session> <date> · done (gate, replay).
 | prefer-wasm | auto-replace APK with WASM (ADR-030 amended) | done 2026-12-11 → `core/src/extension/prefer_wasm.rs`: an installed APK is replaced by the same `pkgName` from a pinned store only when the WASM covers every APK source ID; `server.extensionPreferWasm` (default true). Runs after addExtensionStore, boot store sync, restore, and in the background after fetchExtensions. `install::activate_wasm` (shared with updateExtension) loads the `.wasm` before removing the APK; a failed load keeps the APK. Fake-loader tests; no live run; app replay not run |
 | about-version | aboutServer shows Koma version | done 2026-12-11 → `info_query.rs`: version from Cargo (`v0.2.0`), WebUI updater keeps `SUWAYOMI_COMPAT_VERSION` v2.4.2512, discord → GitHub Discussions, Preview update channel reads the release list and one failing channel no longer hides the other. Live: aboutServer/checkForServerUpdates on a scratch boot; app replay not run |
 | open-browser | Browser.openInBrowser on startup | done 2026-12-11 → `bootstrap::browser_launch` (initialOpenInBrowserEnabled, webUIEnabled, webUIInterface/electronPath, ip 0.0.0.0→127.0.0.1, webUISubpath) + `app/src/main.rs` opens after bind (rundll32 / open / xdg-open only with a display); Docker and Nix pass =false. Live: tab opened on Windows; app replay not run |
+| desktop-tray | Windows app presentation and lifecycle | done 2026-12-28 → `app/src/{main,server,tray}.rs`: optional `tray-icon` window with dynamic tooltip/status header (UTF-16-safe 127-unit cap), Open WebUI/Copy URL/Open data folder/Restart server/Quit actions, disabled states, tooltip retry after Explorer restart, `TaskbarCreated` recovery via `tray-icon`, tray-init failure warning to `<rootDir>/koma-server.log` plus headless fallback, and a Tokio supervisor that binds before Running, fully drains on restart/failure/quit, treats Ctrl-C as quit, opens the browser only on first start, and tolerates server failure while the tray stays up. Workspace clippy and tests cover lifecycle restart/quit and tray view states. Left: autostart, single-instance, update UI; no manual Explorer-restart smoke run yet; app replay not run |
 | webview | Interactive and WASM WebView (ADR-041) | Implemented 2026-12-26 in `source-api`, `source-host/src/webview` and `core`. The `extension-v4` world and `WS /api/v1/webview` share the CDP driver, persistent cookies and per-host user agents. GraphQL controls `kcefEnabled` and clears the profile and cookies. |
 
 ## Merged 2026-12-05 (paused here, user takes over)
@@ -109,4 +110,4 @@ Dependency note: `rust/core` carries quick-xml 0.42 (`quick_xml`) and 0.37 (`qui
 - none
 
 ## Out of scope
-server-config-generate (ADR-002), system tray (ADR-006), Postgres (ADR-010), porting AndroidCompat or extension code to Rust (ADR-001).
+server-config-generate (ADR-002), Postgres (ADR-010), porting AndroidCompat or extension code to Rust (ADR-001).

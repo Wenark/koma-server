@@ -14,13 +14,15 @@ default = ["mimalloc"]
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys", "dep:libc"]
 
 [dependencies]
+arboard = { version = "3.7", default-features = false }
 axum = { workspace = true, features = ["http2"] }
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 libmimalloc-sys = { version = "=0.1.49", optional = true, features = ["extended"] }
 mimalloc = { version = "0.1.52", optional = true, features = ["no_thp"] }
+open = "5"
 suwayomi-config = { workspace = true }
 suwayomi-core = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 tray-icon = "0.21"
 winit = "0.30"
