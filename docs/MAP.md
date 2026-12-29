@@ -87,6 +87,7 @@ States: open · claimed by <session> <date> · done (gate, replay).
 | open-browser | Browser.openInBrowser on startup | done 2026-12-11 → `bootstrap::browser_launch` (initialOpenInBrowserEnabled, webUIEnabled, webUIInterface/electronPath, ip 0.0.0.0→127.0.0.1, webUISubpath) + `app/src/main.rs` opens after bind (rundll32 / open / xdg-open only with a display); Docker and Nix pass =false. Live: tab opened on Windows; app replay not run |
 | webview | Interactive and WASM WebView (ADR-041) | Implemented 2026-12-26 in `source-api`, `source-host/src/webview` and `core`. The `extension-v4` world and `WS /api/v1/webview` share the CDP driver, persistent cookies and per-host user agents. GraphQL controls `kcefEnabled` and clears the profile and cookies. |
 | authentication throttling | Basic Auth, login form and GraphQL login and code redemption | Implemented 2026-12-29. After five failures per IP (IPv6 /64), retries wait 1–60 seconds. Only peers listed in `server.trustedProxies` can forward client IPs. |
+| source visibility | GraphQL `sources` | Implemented 2026-12-29. Browse excludes uninstalled extensions from results, counts and pagination while retaining source records for library lookups. |
 
 ## Merged 2026-12-05 (paused here, user takes over)
 - track (shared layer, AniList, MAL, Kitsu) → `rust/core/src/track`; left: bangumi, shikimori, mangaupdates, mangabaka (track-b), Track.kt DB orchestration, AniList rate limiter.

@@ -309,7 +309,7 @@ impl SourceQueryRoot {
         let order_sql = build_order_by_sql(&specs, has_before_or_last, false);
         let reverse_order_sql = build_order_by_sql(&specs, has_before_or_last, true);
         let needs = PaginationNeeds::from_context(ctx);
-        let from = "FROM source INNER JOIN extension ON source.extension = extension.id";
+        let from = "FROM source INNER JOIN extension ON source.extension = extension.id AND extension.is_installed = 1";
         let (where_sql, base_params) = where_clause(base.as_ref());
 
         let total = if needs.total {
