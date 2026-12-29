@@ -68,8 +68,19 @@ async fn async_main() -> Result<(), Error> {
 }
 
 async fn serve(mut running: Running) -> Result<(), Error> {
-    let addr = SocketAddr::from(([0, 0, 0, 0], running.port));
-    let socket = tokio::net::TcpSocket::new_v4().map_err(Error::Bind)?;
+    let ip = running.ip.parse().map_err(|error| {
+        Error::Bind(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid server.ip {:?}: {error}", running.ip),
+        ))
+    })?;
+    let addr = SocketAddr::new(ip, running.port);
+    let socket = if addr.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()
+    } else {
+        tokio::net::TcpSocket::new_v6()
+    }
+    .map_err(Error::Bind)?;
     #[cfg(unix)]
     let _ = socket.set_reuseaddr(true);
     let _ = socket.set_keepalive(true);

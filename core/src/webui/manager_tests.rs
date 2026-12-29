@@ -892,3 +892,25 @@ async fn local_webui_boot_does_not_block_on_slow_github() {
     assert!(scope.drain(Duration::from_secs(2)).await);
     staller.abort();
 }
+
+#[tokio::test]
+async fn bundled_download_rejects_repacked_archive_before_extraction() {
+    let dir = temp("digest");
+    let path = dir.join("download.zip");
+    let route = route(
+        &format!("/repo/releases/download/{BUNDLED_WEBUI_TAG}/Koma-WebUI-{BUNDLED_WEBUI_TAG}.zip"),
+        OK,
+        webui_zip(BUNDLED_WEBUI_TAG),
+    );
+    let server = serve(HashMap::from([route])).await;
+    let client = WebUiClient::with_endpoints(
+        reqwest::Client::new(),
+        endpoints(&server.origin),
+        Duration::ZERO,
+    );
+    let result = client
+        .download_zip(WebUiFlavor::Webui, BUNDLED_WEBUI_TAG, &path, &|_| {})
+        .await;
+    assert!(matches!(result, Err(Error::InvalidDownload)));
+    assert!(!path.exists());
+}

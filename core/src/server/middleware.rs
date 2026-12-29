@@ -43,7 +43,7 @@ pub async fn enforce(State(deps): State<ServerDeps>, mut request: Request, next:
         cookie_str(request.headers(), "JSESSIONID"),
     );
     let mode = auth_mode(&deps.config);
-    let basic_valid = auth::basic_valid(&deps, request.headers());
+    let basic_valid = auth::basic_valid(&deps.config, request.headers());
     let is_ws = is_websocket_upgrade(request.headers());
     let gate_input = GateInput {
         method: request.method(),
@@ -101,19 +101,11 @@ async fn resolve_user(
 ) -> Result<UserType, ServerError> {
     match mode {
         AuthMode::None | AuthMode::BasicAuth => Ok(UserType::admin(1)),
-        AuthMode::SimpleLogin => {
-            let logged_in = session.get("logged-in");
-            let matched = logged_in.is_some_and(|username| {
-                deps.config
-                    .with_str("authUsername", |expected| expected == username)
-                    .unwrap_or(username.is_empty())
-            });
-            Ok(if matched {
-                UserType::admin(1)
-            } else {
-                UserType::Visitor
-            })
-        }
+        AuthMode::SimpleLogin => Ok(if auth::cookie_valid(deps, session) {
+            UserType::admin(1)
+        } else {
+            UserType::Visitor
+        }),
         AuthMode::UiLogin => {
             let header = header_str(headers, &AUTHORIZATION);
             let server_cookie = cookie_str(headers, "suwayomi-server-token");

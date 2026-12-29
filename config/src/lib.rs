@@ -19,6 +19,7 @@ pub use render::render;
 pub use upgrade::to_json;
 
 pub const REFERENCE: &str = include_str!("../assets/server-reference.conf");
+pub const FILE_ONLY_SETTINGS: &[&str] = &["electronPath"];
 pub const PREFIX: &str = "suwayomi.tachidesk.config.server.";
 
 #[derive(Debug)]
@@ -330,8 +331,19 @@ impl ServerConfig {
 
     pub fn reset(&self) -> Result<(), Error> {
         let _guard = self.write_lock.lock().map_err(|_| Error::Poisoned)?;
-        let next = ConfigSnapshot::from_hocon(server_values(&merged_config(parsed_reference()?)?));
-        save_config(&self.file, REFERENCE)?;
+        let current = self.snapshot.load();
+        let preserved = FILE_ONLY_SETTINGS
+            .iter()
+            .filter_map(|&key| {
+                current
+                    .json
+                    .get(key)
+                    .map(|value| (key.to_owned(), render(value)))
+            })
+            .collect();
+        let text = editor::set_server_values(REFERENCE, &preserved).ok_or(Error::ServerBlock)?;
+        let next = ConfigSnapshot::from_hocon(server_values(&merged(&text)?));
+        save_config(&self.file, &text)?;
         self.publish(next);
         Ok(())
     }

@@ -349,7 +349,32 @@ where
             .with_sources(state.sources.clone())
             .with_trackers(state.trackers.clone()),
     );
-    let errors = prepare_query(&mut request, true);
+    let errors = if let Some(document) = cached_document(&request.query) {
+        let mut operations = document.operations.iter().filter(|(name, _)| {
+            request
+                .operation_name
+                .as_deref()
+                .is_none_or(|selected| name.is_some_and(|name| name.as_str() == selected))
+        });
+        let Some((_, selected)) = operations.next() else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        if operations.next().is_some() {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        if selected.node.ty == OperationType::Mutation {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let errors = missing_variable_errors(
+            &document,
+            &request.variables,
+            request.operation_name.as_deref(),
+        );
+        request.set_parsed_query(document);
+        errors
+    } else {
+        Vec::new()
+    };
     let response = if errors.is_empty() {
         state.schema.execute(request).await
     } else {
@@ -821,7 +846,11 @@ fn prepare_query(request: &mut Request, check_variables: bool) -> Vec<async_grap
         return Vec::new();
     };
     let errors = if check_variables {
-        missing_variable_errors(&document, &request.variables)
+        missing_variable_errors(
+            &document,
+            &request.variables,
+            request.operation_name.as_deref(),
+        )
     } else {
         Vec::new()
     };

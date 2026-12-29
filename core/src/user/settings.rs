@@ -697,6 +697,9 @@ fn global_validator(name: &str) -> Option<fn(&Value) -> Option<String>> {
 
 #[must_use]
 pub fn settings_validate(name: &str, value: Option<&Value>) -> Option<String> {
+    if suwayomi_config::FILE_ONLY_SETTINGS.contains(&name) {
+        return Some("Can only be changed in server.conf".to_owned());
+    }
     global_validator(name)?(value?)
 }
 
@@ -796,20 +799,10 @@ pub async fn reset_moved_user_settings(conn: &Connection, user_id: i64) -> Resul
 
 fn ip_address(value: &Value) -> Option<String> {
     let text = value.as_str()?;
-    let parts: Vec<&str> = text.split('.').collect();
-    let valid = parts.len() == 4
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && part.len() <= 3
-                && part.chars().all(|c| c.is_ascii_digit())
-                && part.parse::<u16>().is_ok_and(|n| n <= 255)
-        });
-    if valid {
+    if text.parse::<std::net::IpAddr>().is_ok() {
         None
     } else {
-        Some(format!(
-            "Value ({text}) must match pattern: ^((25[0-5]|(2[0-4]|1\\d|[0-9]|)\\d)\\.?\\b){{4}}$"
-        ))
+        Some(format!("Value ({text}) must be an IPv4 or IPv6 address"))
     }
 }
 

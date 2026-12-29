@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncWriteExt, BufWriter};
 
 use super::Error;
@@ -13,6 +14,8 @@ use super::web_interface::{
     extract_download, local_md5_sum, parse_mapping, parse_release_tag, update_availability,
 };
 
+const BUNDLED_WEBUI_SHA256: &str =
+    "286374852ee593a85726c63fdd179f00baa7ff17918cdb112247468ceaf9d5b9";
 const MAX_RETRIES: u32 = 3;
 const CACHE_DURATION: Duration = Duration::from_mins(5);
 const DOWNLOAD_WRITE_BUFFER: usize = 64 * 1024;
@@ -304,13 +307,25 @@ impl WebUiClient {
             .map_or(-1, |length| i64::try_from(length).unwrap_or(i64::MAX));
         let file = tokio::fs::File::create(zip_path).await?;
         let mut writer = BufWriter::with_capacity(DOWNLOAD_WRITE_BUFFER, file);
+        let mut digest =
+            (flavor.is_default() && version == super::BUNDLED_WEBUI_TAG).then(Sha256::new);
         let mut total: u64 = 0;
         while let Some(chunk) = response.chunk().await? {
             total += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+            if let Some(hash) = &mut digest {
+                hash.update(&chunk);
+            }
             writer.write_all(&chunk).await?;
             on_progress(progress_percent(total, length));
         }
         writer.flush().await?;
+        if let Some(hash) = digest
+            && hex::encode(hash.finalize()) != BUNDLED_WEBUI_SHA256
+        {
+            drop(writer);
+            let _ = tokio::fs::remove_file(zip_path).await;
+            return Err(Error::InvalidDownload);
+        }
         Ok(())
     }
 

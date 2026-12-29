@@ -368,7 +368,10 @@ async fn webview_simple_login_accepts_authenticated_page() {
     let deps = rest_deps(
         &temp_root("simple-get"),
         Some("SIMPLE_LOGIN"),
-        &[("authUsername", json!("reader"))],
+        &[
+            ("authUsername", json!("reader")),
+            ("authPassword", json!("secret")),
+        ],
         &[],
     )
     .await;

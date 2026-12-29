@@ -29,6 +29,7 @@ use tower_http::compression::predicate::{Predicate, SizeAbove};
 use crate::config::ServerConfig;
 use crate::opds::i18n::Localization;
 
+pub(crate) use auth::basic_valid;
 pub use error::ServerError;
 pub use extensions::{BasicAuthValid, CsrfCheck, ResolvedUser};
 pub use request::{basic_credentials, cookie, url_encode};

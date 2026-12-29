@@ -133,6 +133,11 @@ pub fn browser_launch(config: &ServerConfig) -> Option<BrowserLaunch> {
         "" | "0.0.0.0" => "127.0.0.1",
         other => other,
     };
+    let host = match host.parse::<std::net::Ipv6Addr>() {
+        Ok(ip) if ip.is_unspecified() => "[::1]".to_owned(),
+        Ok(ip) => format!("[{ip}]"),
+        Err(_) => host.to_owned(),
+    };
     let port = integer(config, "port")
         .and_then(|value| u16::try_from(value).ok())
         .unwrap_or(DEFAULT_PORT);
@@ -159,6 +164,7 @@ pub fn browser_launch(config: &ServerConfig) -> Option<BrowserLaunch> {
 pub struct Running {
     pub router: Router,
     pub downloads: Arc<DownloadQueue>,
+    pub ip: String,
     pub port: u16,
     pub database: Arc<Database>,
     pub shutdown: ShutdownControl,
@@ -768,6 +774,7 @@ impl Services {
         Running {
             router,
             downloads: self.downloads,
+            ip: text(&self.config, "ip"),
             port,
             database: self.db,
             shutdown,

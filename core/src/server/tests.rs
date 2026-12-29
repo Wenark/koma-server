@@ -1022,3 +1022,43 @@ async fn opds_xml_compresses_and_small_json_skips_compression() {
     assert_eq!(small_response.status(), StatusCode::OK);
     assert!(small_response.headers().get("content-encoding").is_none());
 }
+
+#[tokio::test]
+async fn empty_credentials_fail_closed() {
+    for (user, password) in [("", "secret"), ("admin", ""), ("", "")] {
+        let deps = deps_with(
+            &[
+                ("authMode", "BASIC_AUTH"),
+                ("authUsername", user),
+                ("authPassword", password),
+            ],
+            None,
+        )
+        .await;
+        let request = Request::builder()
+            .uri("/api/v1/test/login.html")
+            .header(
+                AUTHORIZATION,
+                format!("Basic {}", STANDARD.encode(format!("{user}:{password}"))),
+            )
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            send(app(&deps), request).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        let deps = deps_with(
+            &[
+                ("authMode", "SIMPLE_LOGIN"),
+                ("authUsername", user),
+                ("authPassword", password),
+            ],
+            None,
+        )
+        .await;
+        assert_eq!(
+            login(&deps, "", user, password).await.status,
+            StatusCode::OK
+        );
+    }
+}

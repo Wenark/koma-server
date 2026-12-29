@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
-use super::request::{config_string, form_pairs, form_value, header_str, query_value};
+use super::request::{form_pairs, form_value, header_str, query_value};
 use super::{ServerDeps, ServerError, Session};
 use crate::graphql::api_user::info_query::SERVER_VERSION;
 use crate::opds::i18n::FormatArg;
@@ -64,9 +64,7 @@ pub async fn post_login(
 fn credentials(deps: &ServerDeps, form: &[(String, String)]) -> Option<String> {
     let user = form_value(form, "user")?;
     let password = form_value(form, "pass")?;
-    (user == config_string(&deps.config, "authUsername")
-        && password == config_string(&deps.config, "authPassword"))
-    .then_some(user)
+    super::auth::credentials_match(&deps.config, &user, &password).then_some(user)
 }
 
 fn finish_login(

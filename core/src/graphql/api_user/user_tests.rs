@@ -602,6 +602,11 @@ async fn server_settings_query_and_mutations_apply_to_config() {
 async fn set_settings_rejects_invalid_values_for_admins() {
     let dir = temp_dir("settings-validation");
     let db = database().await;
+    let blocked = run(
+        &schema(),
+        with_server(request(&db, admin(), r#"mutation { setSettings(input: { settings: { electronPath: "." } }) { settings { port } } }"#), &dir),
+    ).await;
+    assert!(errors(&blocked)[0].contains("electronPath"));
     let response = run(
         &schema(),
         with_server(

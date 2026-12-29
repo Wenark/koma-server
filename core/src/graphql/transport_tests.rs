@@ -50,6 +50,10 @@ struct TestMutation;
 
 #[Object]
 impl TestMutation {
+    async fn change(&self, value: String) -> String {
+        value
+    }
+
     async fn upload_test(&self, ctx: &Context<'_>, file: Upload) -> async_graphql::Result<String> {
         tokio::task::yield_now().await;
         let gql_ctx = gql_context(ctx)?;
@@ -757,4 +761,45 @@ async fn ws_closes_with_1001_on_shutdown() {
     let _ = tokio::time::timeout(Duration::from_secs(2), server)
         .await
         .expect("server should finish graceful shutdown");
+}
+
+#[tokio::test]
+async fn http_get_checks_only_the_selected_operation() {
+    let (addr, _, _) = spawn_test_server(default_config()).await;
+    let url = format!("http://{addr}/api/graphql");
+    let client = reqwest::Client::new();
+    let mutation = r#"mutation { change(value: "done") }"#;
+    let mixed = "query Read { ping } mutation Write($v: String!) { change(value: $v) }";
+    for (query, name, status) in [
+        ("{ ping }", None, 200),
+        (mutation, None, 403),
+        (mixed, Some("Read"), 200),
+        (mixed, Some("Write"), 403),
+        (mixed, Some("Missing"), 400),
+        (mixed, None, 400),
+    ] {
+        let mut request = client.get(&url).query(&[("query", query)]);
+        if let Some(name) = name {
+            request = request.query(&[("operationName", name)]);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), status);
+        if status == 200 {
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["data"]["ping"],
+                "pong"
+            );
+        }
+    }
+    let response = client
+        .post(url)
+        .json(&json!({"query":mutation}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["data"]["change"],
+        "done"
+    );
 }
