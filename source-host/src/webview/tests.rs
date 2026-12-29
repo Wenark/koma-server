@@ -30,12 +30,22 @@ async fn fixture(hits: Arc<AtomicUsize>) -> String {
     format!("http://{addr}")
 }
 
+fn local_config(dir: &std::path::Path) -> Arc<suwayomi_config::ServerConfig> {
+    let key = format!("{}extensionPrivateHosts", suwayomi_config::PREFIX);
+    let hosts = std::collections::HashMap::from([(key, "[\"127.0.0.1\"]".to_owned())]);
+    Arc::new(suwayomi_config::ServerConfig::open(dir, hosts).unwrap())
+}
+
 #[tokio::test]
 async fn http_persists_and_clears_live_cookies_and_agents() {
     let dir = tempfile::tempdir().unwrap();
+    let config = local_config(dir.path());
     let path = dir.path().join("state/cookies.json");
     let base = fixture(Arc::default()).await;
-    let open = || HostHttp::with_persistence("default", None, Some(path.clone())).unwrap();
+    let open = || {
+        HostHttp::with_persistence("default", Some(Arc::clone(&config)), Some(path.clone()))
+            .unwrap()
+    };
     let http = open();
     http.send(Request::get(format!("{base}/seed")))
         .await
@@ -68,7 +78,12 @@ async fn webview_live() {
     let hits = Arc::new(AtomicUsize::new(0));
     let base = fixture(Arc::clone(&hits)).await;
     let http = Arc::new(
-        HostHttp::with_persistence("default", None, Some(dir.path().join("cookies.json"))).unwrap(),
+        HostHttp::with_persistence(
+            "default",
+            Some(local_config(dir.path())),
+            Some(dir.path().join("cookies.json")),
+        )
+        .unwrap(),
     );
     http.send(Request::get(format!("{base}/seed")))
         .await
@@ -268,7 +283,8 @@ async fn verify_capture(session: &dyn suwayomi_source_api::WebViewSession) {
 
 #[tokio::test]
 async fn reset_rejects_stale_browser_writes() {
-    let http = Arc::new(HostHttp::new("test").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let http = Arc::new(HostHttp::with_config("test", Some(local_config(dir.path()))).unwrap());
     let view = CdpWebView::new(WebViewConfig::default(), Arc::clone(&http));
     let generation = http.generation();
     let base = fixture(Arc::default()).await;
@@ -330,7 +346,8 @@ async fn webview_live_disable_and_reset_cancel_open_tabs() {
 async fn webview_live_cookie_updates_and_popups() {
     let hits = Arc::new(AtomicUsize::new(0));
     let base = fixture(Arc::clone(&hits)).await;
-    let http = Arc::new(HostHttp::new("test").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let http = Arc::new(HostHttp::with_config("test", Some(local_config(dir.path()))).unwrap());
     let view = CdpWebView::new(
         WebViewConfig {
             enabled: true,

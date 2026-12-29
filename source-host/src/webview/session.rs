@@ -126,12 +126,13 @@ impl CdpWebView {
             () = cdp.closed() => return Err(WebViewError::Disconnected),
             id = rx => id.map_err(|_| WebViewError::Disconnected)?,
         };
+        let guard = (!self.browser.config.allow_private_networks).then(|| self.http.guard.clone());
         let events = cdp
             .subscribe(
                 id.clone(),
                 Some(target.clone()),
                 closed.clone(),
-                self.browser.config.allow_private_networks,
+                guard.clone(),
             )
             .await?;
         let tab = Arc::new(Tab {
@@ -143,7 +144,7 @@ impl CdpWebView {
             generation: self.http.generation(),
             requested: Mutex::default(),
             capture_budget: Mutex::new(super::events::SESSION_BYTES),
-            allow_private: self.browser.config.allow_private_networks,
+            guard,
             options,
             interactive,
             http: Arc::clone(&self.http),
@@ -288,7 +289,7 @@ pub(super) struct Tab {
     pub target: String,
     pub duration: Duration,
     pub options: OpenOptions,
-    pub allow_private: bool,
+    pub guard: Option<crate::net_guard::NetGuard>,
     http: Arc<HostHttp>,
     pub interactive: Option<Output>,
     pub document: Mutex<Option<(String, String)>>,
@@ -466,7 +467,7 @@ impl Tab {
         if url.is_none() && !location.starts_with("https://") && !location.starts_with("http://") {
             return Ok(Vec::new());
         }
-        let url = guard::check(&location, self.allow_private).await?;
+        let url = guard::check(&location, self.guard.as_ref()).await?;
         let mut synced = self.synced.lock().await;
         let result = self
             .call("Network.getCookies", json!({"urls":[url.as_str()]}))
@@ -533,7 +534,7 @@ impl Tab {
     ) -> Result<()> {
         self.run(self.duration, "navigation", async {
             let _guard = self.navigation.lock().await;
-            let mut url = guard::check(input, self.allow_private).await?;
+            let mut url = guard::check(input, self.guard.as_ref()).await?;
             self.push_cookies().await?;
             *self.requested.lock().await = Some(url.origin());
             self.set_agent(url.host_str().unwrap_or_default()).await?;

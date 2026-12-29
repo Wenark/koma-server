@@ -21,7 +21,7 @@ struct Subscription {
     events: mpsc::Sender<Value>,
     target: Option<String>,
     closed: CancellationToken,
-    allow_private: bool,
+    guard: Option<crate::net_guard::NetGuard>,
 }
 
 impl Drop for Subscription {
@@ -109,7 +109,7 @@ impl Cdp {
         session: String,
         target: Option<String>,
         closed: CancellationToken,
-        allow_private: bool,
+        guard: Option<crate::net_guard::NetGuard>,
     ) -> Result<mpsc::Receiver<Value>> {
         let (tx, rx) = mpsc::channel(1024);
         self.tx
@@ -119,7 +119,7 @@ impl Cdp {
                     events: tx,
                     target,
                     closed,
-                    allow_private,
+                    guard,
                 },
             ))
             .await
@@ -271,7 +271,8 @@ fn route(
         }
         let id = event["sessionId"].as_str().unwrap_or_default().to_owned();
         let Some(sub) = sessions.get(&id) else { return };
-        if super::events::terminal(&event, sub.allow_private) || sub.events.try_send(event).is_err()
+        if super::events::terminal(&event, sub.guard.as_ref())
+            || sub.events.try_send(event).is_err()
         {
             sub.closed.cancel();
             sessions.remove(&id);
@@ -299,7 +300,7 @@ mod tests {
                     events,
                     target: Some("tab".to_owned()),
                     closed: closed.clone(),
-                    allow_private: false,
+                    guard: Some(crate::net_guard::NetGuard::default()),
                 },
             )]);
             route(event, &mut HashMap::new(), &mut sessions);

@@ -19,7 +19,7 @@ pub use render::render;
 pub use upgrade::to_json;
 
 pub const REFERENCE: &str = include_str!("../assets/server-reference.conf");
-pub const FILE_ONLY_SETTINGS: &[&str] = &["electronPath"];
+pub const FILE_ONLY_SETTINGS: &[&str] = &["electronPath", "extensionPrivateHosts"];
 pub const PREFIX: &str = "suwayomi.tachidesk.config.server.";
 
 #[derive(Debug)]
