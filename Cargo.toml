@@ -58,3 +58,10 @@ suwayomi-source-api = { path = "source-api" }
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+debug = 0
