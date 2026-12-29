@@ -111,7 +111,7 @@ jobs:
             os: windows-latest
           - target: aarch64-pc-windows-msvc
             os: windows-11-arm
-          - target: aarch64-apple-darwin, x86_64-apple-darwin
+          - target: aarch64-apple-darwin,x86_64-apple-darwin
             os: macos-15-intel
     steps:
       - uses: actions/checkout@v7
@@ -122,16 +122,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ replace(matrix.target, ' ', '') }}
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ replace(matrix.target, ' ', '') }}
+          key: release-${{ matrix.target }}
 
       - name: Build release targets
         shell: bash
         run: |
-          for target in ${{ replace(matrix.target, ',', '') }}; do
+          for target in $(echo "${{ matrix.target }}" | tr ',' ' '); do
             cargo build --release --manifest-path core/Cargo.toml --lib --target "$target"
             cargo build --release --manifest-path app/Cargo.toml --bin koma-server --target "$target"
           done
