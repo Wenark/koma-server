@@ -7,12 +7,16 @@ use suwayomi_core::bootstrap::{self, BootError, BrowserLaunch, Overrides};
 
 #[cfg(feature = "mimalloc")]
 mod allocator;
+mod args;
+#[cfg(any(target_os = "windows", test))]
+mod autostart;
 mod instance;
 mod server;
 #[cfg(target_os = "windows")]
 mod tray;
 
 pub(crate) enum Error {
+    Args(String),
     Bootstrap(BootError),
     Bind(io::Error),
     Serve(io::Error),
@@ -26,6 +30,7 @@ pub(crate) enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Args(error) => write!(formatter, "arguments: {error}"),
             Self::Bootstrap(error) => write!(formatter, "{error}"),
             Self::Bind(error) => write!(formatter, "binding the port: {error}"),
             Self::Serve(error) => write!(formatter, "serving: {error}"),
@@ -47,6 +52,7 @@ impl fmt::Debug for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Args(_) => None,
             Self::Bootstrap(error) => Some(error),
             Self::Bind(error) | Self::Serve(error) => Some(error),
             #[cfg(target_os = "windows")]
@@ -82,41 +88,59 @@ fn install_panic_hook() {
     }));
 }
 
-#[cfg(target_os = "windows")]
-fn tray_enabled(args: &[String]) -> bool {
-    !args.iter().any(|arg| arg == "--no-tray")
+struct StartupSettings {
+    settings: Overrides,
+    root: PathBuf,
+    custom_root: bool,
 }
 
-fn startup_settings() -> (Overrides, PathBuf) {
+fn startup_settings(data_dir: Option<&Path>) -> StartupSettings {
     let mut settings = bootstrap::process_overrides();
+    let root_key = format!("{}rootDir", suwayomi_config::PREFIX);
+    let custom_root = data_dir.is_some() || settings.contains_key(&root_key);
+    if let Some(dir) = data_dir {
+        settings.insert(root_key, dir.to_string_lossy().into_owned());
+    }
     if let Ok(port) = std::env::var("PORT") {
         settings.insert(format!("{}port", suwayomi_config::PREFIX), port);
     }
     let root = suwayomi_config::root_dir(&settings);
-    (settings, root)
+    StartupSettings {
+        settings,
+        root,
+        custom_root,
+    }
 }
 
 fn main() -> Result<(), Error> {
     install_panic_hook();
     #[cfg(feature = "mimalloc")]
     allocator::configure();
-    let (settings, root) = startup_settings();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = args::parse(std::env::args().skip(1)).map_err(Error::Args)?;
+    let StartupSettings {
+        settings,
+        root,
+        custom_root,
+    } = startup_settings(args.data_dir.as_deref());
+    let open_browser = args.opens_browser();
     let _primary = match instance::acquire(&root)? {
         instance::Launch::Primary(guard) => {
             instance::clear_active_port(&root);
             guard
         }
         instance::Launch::Secondary => {
-            instance::handoff(&root, &settings, &args);
+            instance::handoff(&root, &settings, open_browser);
             return Ok(());
         }
     };
     #[cfg(target_os = "windows")]
-    if tray_enabled(&args) {
-        return tray::run(settings, root);
+    if !args.no_tray {
+        let data_dir = custom_root.then(|| root.clone());
+        return tray::run(settings, root, open_browser, data_dir);
     }
-    server::run_headless(settings, root)
+    #[cfg(not(target_os = "windows"))]
+    let _ = custom_root;
+    server::run_headless(settings, root, open_browser)
 }
 
 pub(crate) fn log_warning(root: &Path, message: &str) {

@@ -44,7 +44,7 @@ pub(crate) fn acquire(root: &Path) -> Result<Launch, Error> {
     }
 }
 
-fn canonical_root(root: &Path) -> Result<PathBuf, Error> {
+pub(crate) fn canonical_root(root: &Path) -> Result<PathBuf, Error> {
     fs::create_dir_all(root).map_err(|error| {
         Error::Instance(format!(
             "creating data directory {}: {error}",
@@ -82,23 +82,17 @@ pub(crate) fn clear_active_port(root: &Path) {
     remove_active_port(root);
 }
 
-pub(crate) fn handoff(root: &Path, settings: &Overrides, args: &[String]) {
+pub(crate) fn handoff(root: &Path, settings: &Overrides, open_browser: bool) {
+    if !open_browser {
+        return;
+    }
     let port = read_active_port(root)
         .or_else(|| configured_port(root, settings))
         .unwrap_or(DEFAULT_PORT);
-    if !should_open_browser(args) {
-        return;
-    }
     let url = format!("http://127.0.0.1:{port}");
     if let Err(error) = open::that(&url) {
         crate::log_warning(root, &format!("Warning: failed to open {url}: {error}"));
     }
-}
-
-fn should_open_browser(args: &[String]) -> bool {
-    !args
-        .iter()
-        .any(|arg| arg == "--no-browser" || arg == "--autostart")
 }
 
 fn read_active_port(root: &Path) -> Option<u16> {
@@ -215,13 +209,6 @@ mod tests {
         overrides.insert(format!("{}port", suwayomi_config::PREFIX), "bad".to_owned());
         assert_eq!(configured_port(&root, &overrides), Some(4601));
         let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn browser_flags_suppress_secondary_open() {
-        assert!(should_open_browser(&[]));
-        assert!(!should_open_browser(&["--no-browser".to_owned()]));
-        assert!(!should_open_browser(&["--autostart".to_owned()]));
     }
 
     #[test]

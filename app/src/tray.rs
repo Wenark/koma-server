@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use suwayomi_core::bootstrap::Overrides;
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -10,6 +10,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::WindowId;
 
 use crate::Error;
+use crate::autostart;
 use crate::server::{self, Handle, ServerCommand, ServerEvent};
 
 const TRAY_ICON_SIZE: u32 = 32;
@@ -27,14 +28,24 @@ enum TrayRun {
     Unavailable,
 }
 
-pub(crate) fn run(settings: Overrides, root: PathBuf) -> Result<(), Error> {
-    match run_tray(settings.clone(), root.clone()) {
+pub(crate) fn run(
+    settings: Overrides,
+    root: PathBuf,
+    open_browser: bool,
+    data_dir: Option<PathBuf>,
+) -> Result<(), Error> {
+    match run_tray(settings.clone(), root.clone(), open_browser, data_dir) {
         TrayRun::Finished(result) => result,
-        TrayRun::Unavailable => server::run_headless(settings, root),
+        TrayRun::Unavailable => server::run_headless(settings, root, open_browser),
     }
 }
 
-fn run_tray(settings: Overrides, root: PathBuf) -> TrayRun {
+fn run_tray(
+    settings: Overrides,
+    root: PathBuf,
+    open_browser: bool,
+    data_dir: Option<PathBuf>,
+) -> TrayRun {
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(event_loop) => event_loop,
         Err(error) => {
@@ -51,7 +62,7 @@ fn run_tray(settings: Overrides, root: PathBuf) -> TrayRun {
     }));
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = event_loop.create_proxy();
-    let mut app = TrayApp::new(settings, root, proxy);
+    let mut app = TrayApp::new(settings, root, proxy, open_browser, data_dir);
     let loop_result = event_loop
         .run_app(&mut app)
         .map_err(|error| Error::Tray(error.to_string()));
@@ -123,6 +134,7 @@ impl ActionSet {
             Action::CopyUrl => Self::COPY_URL,
             Action::OpenFolder => Self::OPEN_FOLDER,
             Action::Restart => Self::RESTART,
+            Action::StartAtLogin => return false,
             Action::Quit => Self::QUIT,
         };
         self.0 & flag != 0
@@ -179,6 +191,7 @@ struct MenuHandles {
     copy: MenuItem,
     folder: MenuItem,
     restart: MenuItem,
+    autostart: CheckMenuItem,
     quit: MenuItem,
 }
 
@@ -188,43 +201,51 @@ enum Action {
     CopyUrl,
     OpenFolder,
     Restart,
+    StartAtLogin,
     Quit,
 }
 
 struct TrayApp {
     settings: Overrides,
     root: PathBuf,
+    data_dir: Option<PathBuf>,
+    open_browser: bool,
     proxy: EventLoopProxy<UserEvent>,
     state: UiState,
     items: Option<MenuHandles>,
     tray: Option<TrayIcon>,
     server: Option<Handle>,
-    started: bool,
     unavailable: bool,
     tooltip_dirty: bool,
 }
 
 impl TrayApp {
-    fn new(settings: Overrides, root: PathBuf, proxy: EventLoopProxy<UserEvent>) -> Self {
+    fn new(
+        settings: Overrides,
+        root: PathBuf,
+        proxy: EventLoopProxy<UserEvent>,
+        open_browser: bool,
+        data_dir: Option<PathBuf>,
+    ) -> Self {
         Self {
             settings,
             root,
+            data_dir,
+            open_browser,
             proxy,
             state: UiState::Starting,
             items: None,
             tray: None,
             server: None,
-            started: false,
             unavailable: false,
             tooltip_dirty: false,
         }
     }
 
     fn initialize(&mut self, event_loop: &ActiveEventLoop) {
-        if self.started {
+        if self.items.is_some() || self.unavailable {
             return;
         }
-        self.started = true;
         if let Err(error) = self.init_tray() {
             crate::log_warning(
                 &self.root,
@@ -234,7 +255,12 @@ impl TrayApp {
             event_loop.exit();
             return;
         }
-        match server::spawn(self.settings.clone(), self.root.clone(), self.proxy.clone()) {
+        match server::spawn(
+            self.settings.clone(),
+            self.root.clone(),
+            self.proxy.clone(),
+            self.open_browser,
+        ) {
             Ok(server) => self.server = Some(server),
             Err(error) => {
                 crate::log_warning(
@@ -264,6 +290,18 @@ impl TrayApp {
             view.actions.contains(Action::Restart),
             None,
         );
+        let autostart_checked = match autostart::checked_state(&self.root, self.data_dir.as_deref())
+        {
+            Ok(checked) => checked,
+            Err(error) => {
+                crate::log_warning(
+                    &self.root,
+                    &format!("Warning: failed to read start-at-login entry: {error}"),
+                );
+                false
+            }
+        };
+        let start_at_login = CheckMenuItem::new("Start at login", true, autostart_checked, None);
         let quit = MenuItem::new("Quit", view.actions.contains(Action::Quit), None);
         let menu = Menu::new();
         menu.append(&status)
@@ -277,6 +315,8 @@ impl TrayApp {
         menu.append(&folder)
             .map_err(|error| Error::Tray(error.to_string()))?;
         menu.append(&restart)
+            .map_err(|error| Error::Tray(error.to_string()))?;
+        menu.append(&start_at_login)
             .map_err(|error| Error::Tray(error.to_string()))?;
         menu.append(&PredefinedMenuItem::separator())
             .map_err(|error| Error::Tray(error.to_string()))?;
@@ -295,6 +335,7 @@ impl TrayApp {
             copy,
             folder,
             restart,
+            autostart: start_at_login,
             quit,
         });
         self.tray = Some(tray);
@@ -368,6 +409,8 @@ impl TrayApp {
             Some(Action::OpenFolder)
         } else if id == items.restart.id() {
             Some(Action::Restart)
+        } else if id == items.autostart.id() {
+            Some(Action::StartAtLogin)
         } else if id == items.quit.id() {
             Some(Action::Quit)
         } else {
@@ -430,6 +473,19 @@ impl TrayApp {
                     }
                 }
             }
+            Action::StartAtLogin => match autostart::toggle(&self.root, self.data_dir.as_deref()) {
+                Ok(checked) => {
+                    if let Some(items) = &self.items {
+                        items.autostart.set_checked(checked);
+                    }
+                }
+                Err(error) => {
+                    crate::log_warning(
+                        &self.root,
+                        &format!("Warning: failed to update start-at-login entry: {error}"),
+                    );
+                }
+            },
             Action::Quit => {
                 if matches!(self.state, UiState::Stopping) {
                     return;

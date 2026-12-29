@@ -125,6 +125,7 @@ pub(crate) fn spawn(
     settings: Overrides,
     root: PathBuf,
     proxy: EventLoopProxy<UserEvent>,
+    open_browser: bool,
 ) -> Result<Handle, Error> {
     let (commands, receiver) = mpsc::unbounded_channel();
     let exit_proxy = proxy.clone();
@@ -133,7 +134,9 @@ pub(crate) fn spawn(
         .spawn(move || {
             let notifier = Notifier::Tray(proxy);
             let result = match runtime() {
-                Ok(runtime) => runtime.block_on(supervise(settings, root, receiver, notifier)),
+                Ok(runtime) => {
+                    runtime.block_on(supervise(settings, root, receiver, notifier, open_browser))
+                }
                 Err(error) => Err(Error::Serve(error)),
             };
             let _ = exit_proxy.send_event(UserEvent::Server(ServerEvent::Exited));
@@ -146,11 +149,21 @@ pub(crate) fn spawn(
     })
 }
 
-pub(crate) fn run_headless(settings: Overrides, root: PathBuf) -> Result<(), Error> {
+pub(crate) fn run_headless(
+    settings: Overrides,
+    root: PathBuf,
+    open_browser: bool,
+) -> Result<(), Error> {
     let runtime = runtime().map_err(Error::Serve)?;
     let (commands, receiver) = mpsc::unbounded_channel();
     let _commands_guard = commands;
-    runtime.block_on(supervise(settings, root, receiver, Notifier::Headless))
+    runtime.block_on(supervise(
+        settings,
+        root,
+        receiver,
+        Notifier::Headless,
+        open_browser,
+    ))
 }
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
@@ -166,6 +179,7 @@ async fn supervise(
     root: PathBuf,
     mut commands: UnboundedReceiver<ServerCommand>,
     notifier: Notifier,
+    initial_open_browser: bool,
 ) -> Result<(), Error> {
     let quit = CancellationToken::new();
     let signal_quit = quit.clone();
@@ -173,7 +187,7 @@ async fn supervise(
         shutdown_signal().await;
         signal_quit.cancel();
     });
-    let mut open_browser = true;
+    let mut open_browser = initial_open_browser;
     loop {
         if quit.is_cancelled() {
             let _ = notifier.emit(ServerEvent::Stopping);
@@ -524,6 +538,7 @@ mod tests {
                 root.clone(),
                 command_receiver,
                 Notifier::Test(event_sender),
+                true,
             ));
             let first_port = next_running(&mut event_receiver).await;
             assert_eq!(first_port, port);
