@@ -1,11 +1,11 @@
-use axum::http::header::{LOCATION, WWW_AUTHENTICATE};
+use axum::http::header::{AUTHORIZATION, LOCATION, RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
 use super::error::text;
 use super::request::{basic_credentials, url_encode};
-use super::{ServerDeps, Session};
+use super::{LoginGuard, LoginScope, ServerDeps, Session};
 use crate::config::ServerConfig;
 use crate::user::jwt::{AuthMode, session_valid};
 use crate::webui;
@@ -39,6 +39,36 @@ pub fn is_api(subpath: &str, path: &str) -> bool {
 pub fn basic_valid(config: &ServerConfig, headers: &HeaderMap) -> bool {
     basic_credentials(headers)
         .is_some_and(|(user, password)| credentials_match(config, &user, &password))
+}
+
+pub(super) fn too_many_attempts(wait: u64) -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(RETRY_AFTER, wait.to_string())],
+        "Too many failed logins",
+    )
+        .into_response()
+}
+
+pub(super) fn check_basic(
+    config: &ServerConfig,
+    headers: &HeaderMap,
+    mode: AuthMode,
+    guard: &LoginGuard,
+) -> Result<bool, u64> {
+    if mode == AuthMode::None
+        || !headers
+            .get(AUTHORIZATION)
+            .is_some_and(|value| value.as_bytes().starts_with(b"Basic "))
+    {
+        return Ok(false);
+    }
+    let attempt = guard.begin(LoginScope::Basic)?;
+    let valid = basic_valid(config, headers);
+    if !valid {
+        attempt.fail();
+    }
+    Ok(valid)
 }
 
 pub(super) fn credentials_match(config: &ServerConfig, user: &str, password: &str) -> bool {

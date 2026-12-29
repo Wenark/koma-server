@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::db::Database;
-use crate::server::{cookie, header_str, is_websocket_upgrade};
+use crate::server::{LoginGuard, cookie, header_str, is_websocket_upgrade};
 
 use super::auth::{UserPermission, UserRole, UserType};
 use super::context::{GraphQLContext, UploadStore, attach_request_data};
@@ -309,6 +309,7 @@ where
 async fn handle_get_or_ws<Q, M, S>(
     State(state): State<GraphQLState<Q, M, S>>,
     resolved: Option<Extension<crate::server::ResolvedUser>>,
+    guard: Option<Extension<LoginGuard>>,
     headers: HeaderMap,
     Query(query): Query<GraphQLGetQuery>,
     ws_upgrade: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
@@ -322,7 +323,8 @@ where
         && let Ok(upgrade) = ws_upgrade
     {
         let user = request_user(resolved.as_ref(), &state, &headers, query.token.as_deref()).await;
-        return ws::handle_ws_upgrade(upgrade, headers, state, user).into_response();
+        return ws::handle_ws_upgrade(upgrade, &headers, state, user, guard.map(|guard| guard.0))
+            .into_response();
     }
     let Some(query_str) = query.query else {
         return (
@@ -386,6 +388,7 @@ where
 async fn handle_post<Q, M, S>(
     State(state): State<GraphQLState<Q, M, S>>,
     resolved: Option<Extension<crate::server::ResolvedUser>>,
+    guard: Option<Extension<LoginGuard>>,
     headers: HeaderMap,
     Query(query): Query<GraphQLGetQuery>,
     request: axum::extract::Request,
@@ -448,7 +451,8 @@ where
     let mut batch_request = {
         let gql_ctx = GraphQLContext::with_uploads(Arc::clone(&state.db), user, uploads)
             .with_sources(state.sources.clone())
-            .with_trackers(state.trackers.clone());
+            .with_trackers(state.trackers.clone())
+            .with_login_guard(guard.map(|guard| guard.0));
         attach_batch_context(batch_request, &gql_ctx)
     };
     let errors = match &mut batch_request {

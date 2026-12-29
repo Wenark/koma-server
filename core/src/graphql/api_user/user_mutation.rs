@@ -5,10 +5,11 @@ use async_graphql::{Context, Error, InputObject, Object, Result, SimpleObject};
 
 use crate::config::ServerConfig;
 use crate::graphql::auth::{UserPermission, UserRole, UserType as AuthUser};
-use crate::graphql::context::{db_connection, gql_user, require_user_id};
+use crate::graphql::context::{db_connection, gql_context, gql_user, require_user_id};
 use crate::graphql::directives::{RequireAuth, RequirePermissions, RequirePermissionsDirective};
 use crate::graphql::long_as_string::LongString;
 use crate::graphql::types::UserType;
+use crate::server::{Attempt, LoginScope};
 use crate::user::role::UserPermission as CoreUserPermission;
 use crate::user::{bcrypt, code, jwt, session};
 
@@ -28,6 +29,24 @@ fn to_core_permission(permission: UserPermission) -> CoreUserPermission {
         UserPermission::ManageSourcePreferences => CoreUserPermission::ManageSourcePreferences,
         UserPermission::ManageCache => CoreUserPermission::ManageCache,
     }
+}
+
+fn begin_login(ctx: &Context<'_>) -> Result<Option<Attempt>> {
+    gql_context(ctx)?
+        .login_guard
+        .as_ref()
+        .map(|guard| guard.begin(LoginScope::Login))
+        .transpose()
+        .map_err(|wait| Error::new(format!("Too many failed logins, try again in {wait} s")))
+}
+
+fn redemption_error(attempt: Option<Attempt>, error: &crate::user::Error) -> Error {
+    if matches!(error, crate::user::Error::InvalidInput(_))
+        && let Some(attempt) = attempt
+    {
+        attempt.fail();
+    }
+    Error::new(error.to_string())
 }
 
 fn role_as_str(role: UserRole) -> &'static str {
@@ -196,6 +215,7 @@ impl UserMutationRoot {
         if !matches!(gql_user(ctx)?, AuthUser::Visitor) {
             return Err(Error::new("Cannot login while already logged-in"));
         }
+        let attempt = begin_login(ctx)?;
         let conn = db_connection(ctx).await?;
         let config = ctx.data::<Arc<ServerConfig>>()?;
         let secret = ctx.data::<Arc<JwtSecret>>()?;
@@ -211,6 +231,9 @@ impl UserMutationRoot {
             .await
             .map_err(|err| Error::new(err.to_string()))?
         else {
+            if let Some(attempt) = attempt {
+                attempt.fail();
+            }
             return Err(Error::new("Incorrect username or password."));
         };
         let user_id = row
@@ -220,6 +243,9 @@ impl UserMutationRoot {
             .get::<String>(1)
             .map_err(|err| Error::new(err.to_string()))?;
         if !bcrypt::verify(&hash, &input.password).await {
+            if let Some(attempt) = attempt {
+                attempt.fail();
+            }
             return Err(Error::new("Incorrect username or password."));
         }
         let tokens = jwt::generate_jwt(&conn, config, &secret.0, user_id)
@@ -358,12 +384,13 @@ impl UserMutationRoot {
         ctx: &Context<'_>,
         input: RedeemRecoveryCodeInput,
     ) -> Result<RedeemRecoveryCodePayload> {
+        let attempt = begin_login(ctx)?;
         let conn = db_connection(ctx).await?;
         let config = ctx.data::<Arc<ServerConfig>>()?;
         let secret = ctx.data::<Arc<JwtSecret>>()?;
         let redeemed_id = code::redeem_recovery_code(&conn, &input.code, &input.new_password)
             .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            .map_err(|err| redemption_error(attempt, &err))?;
         let tokens = jwt::generate_jwt(&conn, config, &secret.0, redeemed_id)
             .await
             .map_err(|err| Error::new(err.to_string()))?;
@@ -382,13 +409,14 @@ impl UserMutationRoot {
         ctx: &Context<'_>,
         input: RedeemRegistrationCodeInput,
     ) -> Result<RedeemRegistrationCodePayload> {
+        let attempt = begin_login(ctx)?;
         let conn = db_connection(ctx).await?;
         let config = ctx.data::<Arc<ServerConfig>>()?;
         let secret = ctx.data::<Arc<JwtSecret>>()?;
         let redeemed_id =
             code::redeem_registration_code(&conn, &input.code, &input.username, &input.password)
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                .map_err(|err| redemption_error(attempt, &err))?;
         let tokens = jwt::generate_jwt(&conn, config, &secret.0, redeemed_id)
             .await
             .map_err(|err| Error::new(err.to_string()))?;

@@ -24,7 +24,13 @@ struct FinalizeMeta {
     ws_uri: Option<String>,
 }
 
-pub async fn enforce(State(deps): State<ServerDeps>, mut request: Request, next: Next) -> Response {
+type MiddlewareState = (ServerDeps, Arc<[ipnet::IpNet]>);
+
+pub async fn enforce(
+    State((deps, trusted)): State<MiddlewareState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     if jetty::is_ambiguous(request.uri().path()) {
         let uri = jetty::request_uri(request.headers(), request.uri());
         return jetty::ambiguous_separator(&uri);
@@ -43,7 +49,11 @@ pub async fn enforce(State(deps): State<ServerDeps>, mut request: Request, next:
         cookie_str(request.headers(), "JSESSIONID"),
     );
     let mode = auth_mode(&deps.config);
-    let basic_valid = auth::basic_valid(&deps.config, request.headers());
+    let guard = super::LoginGuard::from_request(&deps.throttle, &request, &trusted);
+    let basic_valid = match auth::check_basic(&deps.config, request.headers(), mode, &guard) {
+        Ok(valid) => valid,
+        Err(wait) => return auth::too_many_attempts(wait),
+    };
     let is_ws = is_websocket_upgrade(request.headers());
     let gate_input = GateInput {
         method: request.method(),
@@ -84,6 +94,7 @@ pub async fn enforce(State(deps): State<ServerDeps>, mut request: Request, next:
         ws_uri: is_ws.then(|| jetty::request_uri(request.headers(), request.uri())),
     };
     let extensions = request.extensions_mut();
+    extensions.insert(guard);
     extensions.insert(session.clone());
     extensions.insert(ResolvedUser(user));
     extensions.insert(BasicAuthValid(basic_valid));

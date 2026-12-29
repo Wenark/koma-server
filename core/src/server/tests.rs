@@ -144,6 +144,7 @@ async fn deps_with(props: &[(&str, &str)], web_root: Option<WebRoot>) -> ServerD
         jwt_secret: Arc::from("test-secret"),
         localization: Arc::new(Localization::initialize().expect("localization loads")),
         sessions: Arc::new(SessionStore::default()),
+        throttle: Arc::default(),
         web_root: Arc::new(arc_swap::ArcSwapOption::from(web_root.map(Arc::new))),
     }
 }
@@ -933,6 +934,7 @@ async fn web_root_hot_reloads_after_serve() {
         jwt_secret: Arc::from("test-secret"),
         localization: Arc::new(Localization::initialize().expect("localization loads")),
         sessions: Arc::new(SessionStore::default()),
+        throttle: Arc::default(),
         web_root: manager.web_root(),
     };
 
@@ -1059,6 +1061,142 @@ async fn empty_credentials_fail_closed() {
         assert_eq!(
             login(&deps, "", user, password).await.status,
             StatusCode::OK
+        );
+    }
+}
+
+fn bad_basic(peer: &str, forwarded: &str) -> Request<Body> {
+    Request::builder()
+        .uri("/api/v1/anything")
+        .extension(axum::extract::ConnectInfo(
+            peer.parse::<std::net::SocketAddr>().unwrap(),
+        ))
+        .header("x-forwarded-for", forwarded)
+        .header(
+            AUTHORIZATION,
+            format!("Basic {}", STANDARD.encode("admin:wrong")),
+        )
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn basic_failures_ignore_spoofed_forwarding_and_isolate_trusted_clients() {
+    for (trusted, peer, isolated) in [
+        ("[]", "127.0.0.1:8080", false),
+        (r#"["127.0.0.1"]"#, "192.0.2.77:8080", false),
+        (r#"["127.0.0.1"]"#, "127.0.0.1:8080", true),
+        (r#"["127.0.0.0/8"]"#, "127.0.0.1:8080", true),
+    ] {
+        let deps = deps_with(
+            &[
+                ("authMode", "BASIC_AUTH"),
+                ("authUsername", "admin"),
+                ("authPassword", "secret"),
+                ("trustedProxies", trusted),
+            ],
+            None,
+        )
+        .await;
+        let router = app(&deps);
+        for _ in 0..5 {
+            let response = send(router.clone(), bad_basic(peer, "192.0.2.1")).await;
+            assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+        }
+        let blocked = send(router.clone(), bad_basic(peer, "192.0.2.1")).await;
+        assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(blocked.header("retry-after"), "1");
+        let other = send(router, bad_basic(peer, "192.0.2.2")).await;
+        assert_eq!(
+            other.status,
+            if isolated {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn simple_login_backoff_without_connect_info() {
+    let deps = deps_with(
+        &[
+            ("authMode", "SIMPLE_LOGIN"),
+            ("authUsername", "admin"),
+            ("authPassword", "secret"),
+        ],
+        None,
+    )
+    .await;
+    for _ in 0..5 {
+        assert_eq!(
+            login(&deps, "", "admin", "wrong").await.status,
+            StatusCode::OK
+        );
+    }
+    let blocked = login(&deps, "", "admin", "secret").await;
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(blocked.header("retry-after"), "1");
+}
+
+#[tokio::test]
+async fn graphql_login_and_code_redemptions_share_backoff_per_client() {
+    use crate::graphql::api_user::user_mutation::{JwtSecret, UserMutationRoot};
+    use crate::graphql::http::{TemporaryFileStorage, graphql_router_for_schema};
+    use async_graphql::{EmptySubscription, Schema};
+    use serde_json::{Value, json};
+
+    let deps = deps_with(
+        &[
+            ("authMode", "UI_LOGIN"),
+            ("trustedProxies", r#"["127.0.0.1"]"#),
+        ],
+        None,
+    )
+    .await;
+    let schema = Schema::build(
+        crate::graphql::api_user::UserQuery::default(),
+        UserMutationRoot,
+        EmptySubscription,
+    )
+    .data(Arc::clone(&deps.config))
+    .data(Arc::new(JwtSecret(deps.jwt_secret.to_string())))
+    .finish();
+    let graphql = graphql_router_for_schema(
+        schema,
+        Arc::clone(&deps.db),
+        Arc::clone(&deps.config),
+        deps.jwt_secret.to_string(),
+        TemporaryFileStorage::new().unwrap(),
+        None,
+        None,
+    );
+    let router = wrap(graphql, deps);
+    let queries = [
+        r#"mutation { login(input:{username:"missing",password:"wrong"}) {accessToken} }"#,
+        r#"mutation { redeemRecoveryCode(input:{code:"wrong",newPassword:"secret"}) {accessToken} }"#,
+        r#"mutation { redeemRegistrationCode(input:{code:"wrong",username:"new",password:"secret"}) {accessToken} }"#,
+    ];
+    for index in 0..9 {
+        let request = Request::post("/api/graphql")
+            .extension(axum::extract::ConnectInfo(
+                "127.0.0.1:8080".parse::<std::net::SocketAddr>().unwrap(),
+            ))
+            .header(
+                "x-forwarded-for",
+                if index == 8 { "192.0.2.2" } else { "192.0.2.1" },
+            )
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"query":queries[index % 3]}).to_string()))
+            .unwrap();
+        let response = send(router.clone(), request).await;
+        let body: Value = serde_json::from_str(&response.body).unwrap();
+        let message = body["errors"][0]["message"].as_str().unwrap();
+        assert_eq!(
+            message.contains("Too many failed logins"),
+            (5..8).contains(&index),
+            "{body}"
         );
     }
 }

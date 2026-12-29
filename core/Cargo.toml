@@ -23,6 +23,7 @@ hocon-parser = { workspace = true }
 idna = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 indexmap = { workspace = true }
+ipnet = "2"
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 md5 = "0.8.1"
 percent-encoding = "2"

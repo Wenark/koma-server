@@ -39,6 +39,7 @@ pub async fn get_login(
 }
 
 pub async fn post_login(
+    Extension(guard): Extension<super::LoginGuard>,
     State(deps): State<ServerDeps>,
     Extension(session): Extension<Session>,
     headers: HeaderMap,
@@ -49,7 +50,15 @@ pub async fn post_login(
     let expected = session.get(CSRF_KEY);
     let csrf_ok = expected.is_some() && form_value(&form, "csrf-token") == expected;
     let user = if csrf_ok {
-        credentials(&deps, &form)
+        let attempt = match guard.begin(super::LoginScope::Login) {
+            Ok(attempt) => attempt,
+            Err(wait) => return Ok(super::auth::too_many_attempts(wait)),
+        };
+        let user = credentials(&deps, &form);
+        if user.is_none() {
+            attempt.fail();
+        }
+        user
     } else {
         None
     };

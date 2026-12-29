@@ -681,6 +681,7 @@ impl Services {
             jwt_secret: Arc::from(self.jwt.0.as_str()),
             localization: Arc::clone(&self.localization),
             sessions: Arc::clone(&self.sessions),
+            throttle: Arc::default(),
             web_root: Arc::clone(&self.web_root),
         }
     }

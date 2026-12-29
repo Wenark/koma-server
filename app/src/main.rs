@@ -105,8 +105,13 @@ async fn serve(mut running: Running) -> Result<(), Error> {
     });
 
     let drain_token = http_token.clone();
-    let serving =
-        axum::serve(listener, running.router).with_graceful_shutdown(http_token.cancelled_owned());
+    let serving = axum::serve(
+        listener,
+        running
+            .router
+            .into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(http_token.cancelled_owned());
     let serve_result = tokio::select! {
         served = std::future::IntoFuture::into_future(serving) => served.map_err(Error::Serve),
         () = async {
