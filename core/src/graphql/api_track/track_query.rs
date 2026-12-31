@@ -42,18 +42,13 @@ impl TrackerOrderBy {
     fn greater(self, tracker: &TrackerType, cursor: &Cursor) -> Result<bool> {
         match self {
             Self::Id => {
-                let target = cursor
-                    .value()
-                    .parse::<i32>()
-                    .map_err(|err| Error::new(err.to_string()))?;
+                let target = cursor.value().parse::<i32>()?;
                 Ok(tracker.id > target)
             }
             Self::Name => Ok(tracker.name.as_str() > cursor.value()),
             Self::IsLoggedIn => {
                 let (_, raw) = cursor_key_value(cursor);
-                let value = raw
-                    .parse::<bool>()
-                    .map_err(|err| Error::new(err.to_string()))?;
+                let value = raw.parse::<bool>()?;
                 Ok(!value || tracker.is_logged_in)
             }
         }
@@ -62,18 +57,13 @@ impl TrackerOrderBy {
     fn less(self, tracker: &TrackerType, cursor: &Cursor) -> Result<bool> {
         match self {
             Self::Id => {
-                let target = cursor
-                    .value()
-                    .parse::<i32>()
-                    .map_err(|err| Error::new(err.to_string()))?;
+                let target = cursor.value().parse::<i32>()?;
                 Ok(tracker.id < target)
             }
             Self::Name => Ok(tracker.name.as_str() < cursor.value()),
             Self::IsLoggedIn => {
                 let (_, raw) = cursor_key_value(cursor);
-                let value = raw
-                    .parse::<bool>()
-                    .map_err(|err| Error::new(err.to_string()))?;
+                let value = raw.parse::<bool>()?;
                 Ok(value || !tracker.is_logged_in)
             }
         }
@@ -483,17 +473,12 @@ fn sort_trackers(res: &mut [TrackerType], actual_sort: &[TrackerOrder], swap_mar
 
 async fn count_track_records(conn: &Connection, base_where: &SqlFragment) -> Result<i32> {
     let sql = format!("SELECT COUNT(*) FROM trackrecord WHERE {}", base_where.sql);
-    let mut rows = conn
-        .query(&sql, base_where.params.clone())
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(&sql, base_where.params.clone()).await?;
     let count = rows
         .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
+        .await?
         .map(|r| r.get::<i64>(0))
-        .transpose()
-        .map_err(|err| Error::new(err.to_string()))?
+        .transpose()?
         .unwrap_or(0);
     Ok(i32::try_from(count).unwrap_or(i32::MAX))
 }
@@ -507,17 +492,8 @@ async fn edge_track_record_id(
         "SELECT trackrecord.id FROM trackrecord WHERE {} ORDER BY {order_sql} LIMIT 1",
         base_where.sql
     );
-    let mut rows = conn
-        .query(&sql, base_where.params.clone())
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    let id = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-        .map(|r| r.get::<i64>(0))
-        .transpose()
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(&sql, base_where.params.clone()).await?;
+    let id = rows.next().await?.map(|r| r.get::<i64>(0)).transpose()?;
     Ok(id.and_then(|v| i32::try_from(v).ok()))
 }
 
@@ -526,16 +502,9 @@ async fn fetch_track_records(
     sql: &str,
     params: Vec<SqlValue>,
 ) -> Result<Vec<TrackRecordType>> {
-    let mut rows = conn
-        .query(sql, params)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(sql, params).await?;
     let mut nodes = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    while let Some(row) = rows.next().await? {
         nodes.push(TrackRecordType::from_row(&row).map_err(Error::from)?);
     }
     Ok(nodes)
@@ -581,13 +550,9 @@ impl TrackQueryRoot {
     )]
     async fn tracker(&self, ctx: &Context<'_>, id: i32) -> Result<TrackerType> {
         let loader = loader::<TrackerDataLoader>(ctx)?;
-        loader
-            .load_one(id)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?
-            .ok_or_else(|| {
-                crate::graphql::errors::loader_not_found(format!("Tracker not found: {id}"))
-            })
+        loader.load_one(id).await?.ok_or_else(|| {
+            crate::graphql::errors::loader_not_found(format!("Tracker not found: {id}"))
+        })
     }
 
     #[graphql(
@@ -720,13 +685,9 @@ impl TrackQueryRoot {
     )]
     async fn track_record(&self, ctx: &Context<'_>, id: i32) -> Result<TrackRecordType> {
         let loader = loader::<TrackRecordDataLoader>(ctx)?;
-        loader
-            .load_one(id)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?
-            .ok_or_else(|| {
-                crate::graphql::errors::loader_not_found(format!("TrackRecord not found: {id}"))
-            })
+        loader.load_one(id).await?.ok_or_else(|| {
+            crate::graphql::errors::loader_not_found(format!("TrackRecord not found: {id}"))
+        })
     }
 
     #[graphql(
@@ -867,10 +828,7 @@ impl TrackQueryRoot {
         if !tracker.is_logged_in(user_id) {
             return Err(Error::new("Tracker needs to be logged-in to search"));
         }
-        let searches = tracker
-            .search(user_id, &input.query)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let searches = tracker.search(user_id, &input.query).await?;
         let conn = db_connection(ctx).await?;
         let track_searches = insert_track_searches(&conn, &searches).await?;
         Ok(SearchTrackerPayload { track_searches })

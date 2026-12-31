@@ -142,10 +142,7 @@ impl SourceType {
         let Some(source) = registry.get(self.id.value()) else {
             return Ok(Vec::new());
         };
-        let prefs = source
-            .preferences()
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let prefs = source.preferences().await?;
         Ok(prefs.into_iter().map(preference_of).collect())
     }
 
@@ -156,10 +153,7 @@ impl SourceType {
         let Some(source) = registry.get(self.id.value()) else {
             return Ok(Vec::new());
         };
-        let filters = source
-            .filters()
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let filters = source.filters().await?;
         Ok(filters.iter().map(filter_of).collect())
     }
 
@@ -170,10 +164,7 @@ impl SourceType {
         let Some(source) = registry.get(self.id.value()) else {
             return Ok(None);
         };
-        let resolvable = source
-            .is_resolvable(&url)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let resolvable = source.is_resolvable(&url).await?;
         Ok(Some(resolvable))
     }
 

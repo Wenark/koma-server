@@ -84,9 +84,7 @@ impl ChapterType {
 
 async fn load_chapter_extra_for_ctx(ctx: &Context<'_>, chapter_id: i32) -> Result<ChapterExtra> {
     let conn = db_connection(ctx).await?;
-    let mut map = load_chapter_extras(&conn, &[chapter_id])
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut map = load_chapter_extras(&conn, &[chapter_id]).await?;
     Ok(map.remove(&chapter_id).unwrap_or_default())
 }
 
@@ -147,15 +145,11 @@ impl ChapterType {
                 [i64::from(self.id)],
             )
             .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            ?;
         let mut music = Vec::new();
-        while let Some(row) = rows
-            .next()
-            .await
-            .map_err(|err| Error::new(err.to_string()))?
-        {
-            let idx: i64 = row.get(0).map_err(|err| Error::new(err.to_string()))?;
-            let key: Option<String> = row.get(1).map_err(|err| Error::new(err.to_string()))?;
+        while let Some(row) = rows.next().await? {
+            let idx: i64 = row.get(0)?;
+            let key: Option<String> = row.get(1)?;
             let Some(key) = key.filter(|k| !k.is_empty()) else {
                 continue;
             };

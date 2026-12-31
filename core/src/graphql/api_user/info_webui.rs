@@ -35,11 +35,6 @@ pub fn web_ui<'a>(ctx: &'a Context<'_>) -> Result<&'a Arc<dyn WebUiControl>> {
         .ok_or_else(|| Error::new("Missing WebUI manager"))
 }
 
-#[must_use]
-pub fn web_ui_error(err: &crate::webui::Error) -> Error {
-    Error::new(err.to_string())
-}
-
 pub async fn within_web_ui_timeout<T>(
     future: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {

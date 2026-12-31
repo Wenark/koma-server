@@ -243,13 +243,9 @@ impl UserQueryRoot {
         let user_id = require_user_id(ctx)?;
         let target_id = id.unwrap_or(user_id);
         let loader = loader::<UserDataLoader>(ctx)?;
-        loader
-            .load_one(target_id)
-            .await
-            .map_err(|err| Error::new(err.as_str()))?
-            .ok_or_else(|| {
-                crate::graphql::errors::loader_not_found(format!("User not found: {target_id}"))
-            })
+        loader.load_one(target_id).await?.ok_or_else(|| {
+            crate::graphql::errors::loader_not_found(format!("User not found: {target_id}"))
+        })
     }
 
     #[doc = "Outstanding (unconsumed, unexpired) user codes."]
@@ -264,9 +260,7 @@ impl UserQueryRoot {
         for_user_id: Option<i32>,
     ) -> Result<Vec<UserCodeType>> {
         let conn = db_connection(ctx).await?;
-        let codes = code::list_outstanding_codes(&conn, for_user_id.map(i64::from))
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let codes = code::list_outstanding_codes(&conn, for_user_id.map(i64::from)).await?;
         Ok(codes.iter().map(UserCodeType::from_outstanding).collect())
     }
 
@@ -327,40 +321,27 @@ impl UserQueryRoot {
         )
         .await?;
         let mut page_where = base_where;
-        if let Some(after_cursor) = &after {
-            let effective = maybe_swap(primary_sort, None::<&()>);
-            let frag = primary_order.cursor_condition(after_cursor, !effective.is_desc())?;
-            page_where = Some(match page_where {
-                Some(prev) => prev.and(frag),
-                None => frag,
-            });
+        for (cursor, swap) in [(after.as_ref(), None), (before.as_ref(), Some(&()))] {
+            if let Some(cursor) = cursor {
+                let effective = maybe_swap(primary_sort, swap);
+                let frag = primary_order.cursor_condition(cursor, !effective.is_desc())?;
+                page_where = Some(match page_where {
+                    Some(prev) => prev.and(frag),
+                    None => frag,
+                });
+            }
         }
-        if let Some(before_cursor) = &before {
-            let effective = maybe_swap(primary_sort, Some(&()));
-            let frag = primary_order.cursor_condition(before_cursor, !effective.is_desc())?;
-            page_where = Some(match page_where {
-                Some(prev) => prev.and(frag),
-                None => frag,
-            });
-        }
-        let (page_sql, page_params) = match &page_where {
-            Some(frag) => (format!(" WHERE {}", frag.sql), frag.params.clone()),
+        let (page_sql, page_params) = match page_where {
+            Some(frag) => (format!(" WHERE {}", frag.sql), frag.params),
             None => (String::new(), Vec::new()),
         };
         let limit_sql = limit_clause(first, last, offset);
         let query_sql = format!(
             "SELECT useraccount.id, useraccount.username FROM useraccount{page_sql} ORDER BY {order_sql}{limit_sql}"
         );
-        let mut rows = conn
-            .query(&query_sql, page_params)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let mut rows = conn.query(&query_sql, page_params).await?;
         let mut nodes = Vec::new();
-        while let Some(row) = rows
-            .next()
-            .await
-            .map_err(|err| Error::new(err.to_string()))?
-        {
+        while let Some(row) = rows.next().await? {
             nodes.push(UserType::from_row(&row).map_err(Error::from)?);
         }
         let edges = match (nodes.first(), nodes.last()) {
@@ -401,35 +382,17 @@ async fn count_total(
         return Ok(0);
     }
     let sql = format!("SELECT COUNT(*) FROM useraccount{base_sql}");
-    let mut rows = conn
-        .query(&sql, params.to_vec())
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    match rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
-        Some(row) => row.get::<i64>(0).map_err(|err| Error::new(err.to_string())),
+    let mut rows = conn.query(&sql, params.to_vec()).await?;
+    match rows.next().await? {
+        Some(row) => row.get::<i64>(0).map_err(Error::from),
         None => Ok(0),
     }
 }
 
 async fn edge_id(conn: &Connection, sql: &str, params: &[SqlValue]) -> Result<Option<i32>> {
-    let mut rows = conn
-        .query(sql, params.to_vec())
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    match rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
-        Some(row) => Ok(i32::try_from(
-            row.get::<i64>(0)
-                .map_err(|err| Error::new(err.to_string()))?,
-        )
-        .ok()),
+    let mut rows = conn.query(sql, params.to_vec()).await?;
+    match rows.next().await? {
+        Some(row) => Ok(i32::try_from(row.get::<i64>(0)?).ok()),
         None => Ok(None),
     }
 }

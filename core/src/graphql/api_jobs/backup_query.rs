@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use async_graphql::{Context, Error, InputObject, Object, Result, SimpleObject};
+use async_graphql::{Context, InputObject, Object, Result, SimpleObject};
 
 use crate::backup::{BackupImporter, validate_bytes};
 use crate::graphql::context::{db_connection, require_user_id};
@@ -67,15 +67,10 @@ async fn validate_backup_impl(
 ) -> Result<ValidateBackupResult> {
     let user_id = require_user_id(ctx)?;
     let conn = db_connection(ctx).await?;
-    let upload_value = input
-        .backup
-        .value(ctx)
-        .map_err(|err| Error::new(err.to_string()))?;
+    let upload_value = input.backup.value(ctx)?;
     let bytes = upload_value.content;
     let tracker_manager = ctx.data_opt::<Arc<Trackers>>().map(Arc::as_ref);
-    let result = validate_bytes(&conn, user_id, &bytes, tracker_manager)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let result = validate_bytes(&conn, user_id, &bytes, tracker_manager).await?;
     Ok(ValidateBackupResult {
         missing_sources: result
             .missing_source_ids

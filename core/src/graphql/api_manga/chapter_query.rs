@@ -437,30 +437,16 @@ async fn query_single_i32(
     sql: &str,
     params: &[SqlValue],
 ) -> Result<Option<i32>> {
-    let mut rows = conn
-        .query(sql, params.to_vec())
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    match rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    let mut rows = conn.query(sql, params.to_vec()).await?;
+    match rows.next().await? {
         Some(row) => Ok(Some(row_i32(&row, 0).map_err(Error::from)?)),
         None => Ok(None),
     }
 }
 
 async fn fetch_chapter_total(conn: &Connection, sql: &str, params: &[SqlValue]) -> Result<i64> {
-    let mut rows = conn
-        .query(sql, params.to_vec())
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    match rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    let mut rows = conn.query(sql, params.to_vec()).await?;
+    match rows.next().await? {
         Some(row) => Ok(row_i64(&row, 0).map_err(Error::from)?),
         None => Ok(0),
     }
@@ -584,16 +570,9 @@ async fn fetch_chapter_nodes(
     sql: &str,
     params: Vec<SqlValue>,
 ) -> Result<Vec<ChapterType>> {
-    let mut rows = conn
-        .query(sql, params)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(sql, params).await?;
     let mut nodes = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    while let Some(row) = rows.next().await? {
         nodes.push(ChapterType::from_row(&row).map_err(Error::from)?);
     }
 

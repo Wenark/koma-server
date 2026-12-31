@@ -97,16 +97,9 @@ async fn load_extensions_by_pkg_names(
         ExtensionType::SELECT_COLUMNS
     );
     let params: Vec<SqlValue> = ids.iter().cloned().map(SqlValue::Text).collect();
-    let mut rows = conn
-        .query(&sql, params)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(&sql, params).await?;
     let mut out = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    while let Some(row) = rows.next().await? {
         out.push(ExtensionType::from_row(&row).map_err(Error::from)?);
     }
     Ok(out)
@@ -153,8 +146,7 @@ async fn apply_patch(
                     apk_name: ext.apk_name.as_deref(),
                 },
             )
-            .await
-            .map_err(|error| Error::new(error.to_string()))?;
+            .await?;
     }
     Ok(())
 }
@@ -229,9 +221,7 @@ impl ExtensionMutationRoot {
                 let extensions_dir = ctx
                     .data_opt::<Arc<SourceRegistry>>()
                     .and_then(|registry| registry.extensions_dir());
-                fetch_extensions_with_dir(&conn, extensions_dir)
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                fetch_extensions_with_dir(&conn, extensions_dir).await?;
 
                 if let (Ok(gql_ctx), Some(registry), Some(config)) = (
                     gql_context(ctx),
@@ -249,16 +239,9 @@ impl ExtensionMutationRoot {
                     "SELECT {} FROM extension WHERE extension.name != ?1",
                     ExtensionType::SELECT_COLUMNS
                 );
-                let mut ext_rows = conn
-                    .query(&ext_sql, [LOCAL_SOURCE_EXTENSION_NAME])
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                let mut ext_rows = conn.query(&ext_sql, [LOCAL_SOURCE_EXTENSION_NAME]).await?;
                 let mut extensions = Vec::new();
-                while let Some(row) = ext_rows
-                    .next()
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?
-                {
+                while let Some(row) = ext_rows.next().await? {
                     extensions.push(ExtensionType::from_row(&row).map_err(Error::from)?);
                 }
 
@@ -266,16 +249,9 @@ impl ExtensionMutationRoot {
                     "SELECT {} FROM extensionstore",
                     ExtensionStoreType::SELECT_COLUMNS
                 );
-                let mut store_rows = conn
-                    .query(&store_sql, ())
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                let mut store_rows = conn.query(&store_sql, ()).await?;
                 let mut extension_stores = Vec::new();
-                while let Some(row) = store_rows
-                    .next()
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?
-                {
+                while let Some(row) = store_rows.next().await? {
                     extension_stores.push(ExtensionStoreType::from_row(&row).map_err(Error::from)?);
                 }
 

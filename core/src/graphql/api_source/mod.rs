@@ -25,11 +25,8 @@ fn where_clause(fragment: Option<&SqlFragment>) -> (String, Vec<SqlValue>) {
 }
 
 async fn first_row(conn: &Connection, sql: &str, params: Vec<SqlValue>) -> Result<Option<Row>> {
-    let mut rows = conn
-        .query(sql, params)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    rows.next().await.map_err(|err| Error::new(err.to_string()))
+    let mut rows = conn.query(sql, params).await?;
+    rows.next().await.map_err(Error::from)
 }
 
 async fn count_rows(conn: &Connection, sql: &str, params: Vec<SqlValue>) -> Result<i64> {
@@ -45,16 +42,9 @@ async fn query_all<T>(
     params: Vec<SqlValue>,
     map: impl Fn(&Row) -> std::result::Result<T, crate::graphql::Error>,
 ) -> Result<Vec<T>> {
-    let mut rows = conn
-        .query(sql, params)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(sql, params).await?;
     let mut out = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    while let Some(row) = rows.next().await? {
         out.push(map(&row).map_err(Error::from)?);
     }
     Ok(out)

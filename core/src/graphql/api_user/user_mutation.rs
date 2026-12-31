@@ -40,13 +40,13 @@ fn begin_login(ctx: &Context<'_>) -> Result<Option<Attempt>> {
         .map_err(|wait| Error::new(format!("Too many failed logins, try again in {wait} s")))
 }
 
-fn redemption_error(attempt: Option<Attempt>, error: &crate::user::Error) -> Error {
+fn redemption_error(attempt: Option<Attempt>, error: crate::user::Error) -> Error {
     if matches!(error, crate::user::Error::InvalidInput(_))
         && let Some(attempt) = attempt
     {
         attempt.fail();
     }
-    Error::new(error.to_string())
+    Error::from(error)
 }
 
 fn role_as_str(role: UserRole) -> &'static str {
@@ -63,12 +63,10 @@ async fn fetch_user(conn: &Connection, user_id: i64) -> Result<UserType> {
             "SELECT id, username FROM useraccount WHERE id = ?1",
             (user_id,),
         )
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+        .await?;
     let row = rows
         .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
+        .await?
         .ok_or_else(|| Error::new(format!("user {user_id} not found")))?;
     UserType::from_row(&row).map_err(Error::from)
 }
@@ -224,33 +222,22 @@ impl UserMutationRoot {
                 "SELECT id, password FROM useraccount WHERE LOWER(username) = LOWER(?1) LIMIT 1",
                 (input.username.as_str(),),
             )
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
-        let Some(row) = rows
-            .next()
-            .await
-            .map_err(|err| Error::new(err.to_string()))?
-        else {
+            .await?;
+        let Some(row) = rows.next().await? else {
             if let Some(attempt) = attempt {
                 attempt.fail();
             }
             return Err(Error::new("Incorrect username or password."));
         };
-        let user_id = row
-            .get::<i64>(0)
-            .map_err(|err| Error::new(err.to_string()))?;
-        let hash = row
-            .get::<String>(1)
-            .map_err(|err| Error::new(err.to_string()))?;
+        let user_id = row.get::<i64>(0)?;
+        let hash = row.get::<String>(1)?;
         if !bcrypt::verify(&hash, &input.password).await {
             if let Some(attempt) = attempt {
                 attempt.fail();
             }
             return Err(Error::new("Incorrect username or password."));
         }
-        let tokens = jwt::generate_jwt(&conn, config, &secret.0, user_id)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let tokens = jwt::generate_jwt(&conn, config, &secret.0, user_id).await?;
         Ok(LoginPayload {
             client_mutation_id: input.client_mutation_id,
             access_token: tokens.access_token,
@@ -266,9 +253,7 @@ impl UserMutationRoot {
         let conn = db_connection(ctx).await?;
         let config = ctx.data::<Arc<ServerConfig>>()?;
         let secret = ctx.data::<Arc<JwtSecret>>()?;
-        let access_token = jwt::refresh_jwt(&conn, config, &secret.0, &input.refresh_token)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let access_token = jwt::refresh_jwt(&conn, config, &secret.0, &input.refresh_token).await?;
         Ok(RefreshTokenPayload {
             client_mutation_id: input.client_mutation_id,
             access_token,
@@ -287,22 +272,14 @@ impl UserMutationRoot {
                 "SELECT 1 FROM useraccount WHERE LOWER(username) = LOWER(?1) LIMIT 1",
                 (input.username.as_str(),),
             )
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
-        if rows
-            .next()
-            .await
-            .map_err(|err| Error::new(err.to_string()))?
-            .is_some()
-        {
+            .await?;
+        if rows.next().await?.is_some() {
             return Err(Error::new("Username already exists"));
         }
         let perms: Option<Vec<CoreUserPermission>> = input
             .user_permissions
             .map(|list| list.into_iter().map(to_core_permission).collect());
-        code::create_user(&conn, &input.username, &input.password, perms.as_deref())
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        code::create_user(&conn, &input.username, &input.password, perms.as_deref()).await?;
         Ok(RegisterPayload {
             client_mutation_id: input.client_mutation_id,
         })
@@ -322,9 +299,7 @@ impl UserMutationRoot {
         let user_id = require_user_id(ctx)?;
         let conn = db_connection(ctx).await?;
         let issued =
-            code::create_recovery_code(&conn, i64::from(input.user_id), i64::from(user_id))
-                .await
-                .map_err(|err| Error::new(err.to_string()))?;
+            code::create_recovery_code(&conn, i64::from(input.user_id), i64::from(user_id)).await?;
         Ok(CreateRecoveryCodePayload {
             client_mutation_id: input.client_mutation_id,
             code: issued.code,
@@ -348,9 +323,8 @@ impl UserMutationRoot {
         let perms: Option<Vec<CoreUserPermission>> = input
             .permissions
             .map(|list| list.into_iter().map(to_core_permission).collect());
-        let issued = code::create_registration_code(&conn, i64::from(user_id), perms.as_deref())
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let issued =
+            code::create_registration_code(&conn, i64::from(user_id), perms.as_deref()).await?;
         Ok(CreateRegistrationCodePayload {
             client_mutation_id: input.client_mutation_id,
             code: issued.code,
@@ -370,9 +344,7 @@ impl UserMutationRoot {
         input: RevokeUserCodeInput,
     ) -> Result<RevokeUserCodePayload> {
         let conn = db_connection(ctx).await?;
-        code::revoke_code(&conn, i64::from(input.id))
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        code::revoke_code(&conn, i64::from(input.id)).await?;
         Ok(RevokeUserCodePayload {
             client_mutation_id: input.client_mutation_id,
         })
@@ -390,10 +362,8 @@ impl UserMutationRoot {
         let secret = ctx.data::<Arc<JwtSecret>>()?;
         let redeemed_id = code::redeem_recovery_code(&conn, &input.code, &input.new_password)
             .await
-            .map_err(|err| redemption_error(attempt, &err))?;
-        let tokens = jwt::generate_jwt(&conn, config, &secret.0, redeemed_id)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            .map_err(|err| redemption_error(attempt, err))?;
+        let tokens = jwt::generate_jwt(&conn, config, &secret.0, redeemed_id).await?;
         let user = fetch_user(&conn, redeemed_id).await?;
         Ok(RedeemRecoveryCodePayload {
             client_mutation_id: input.client_mutation_id,
@@ -416,10 +386,8 @@ impl UserMutationRoot {
         let redeemed_id =
             code::redeem_registration_code(&conn, &input.code, &input.username, &input.password)
                 .await
-                .map_err(|err| redemption_error(attempt, &err))?;
-        let tokens = jwt::generate_jwt(&conn, config, &secret.0, redeemed_id)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+                .map_err(|err| redemption_error(attempt, err))?;
+        let tokens = jwt::generate_jwt(&conn, config, &secret.0, redeemed_id).await?;
         let user = fetch_user(&conn, redeemed_id).await?;
         Ok(RedeemRegistrationCodePayload {
             client_mutation_id: input.client_mutation_id,
@@ -487,8 +455,7 @@ impl UserMutationRoot {
                 }
                 Ok(())
             })
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            .await?;
             jwt::invalidate_user(target_id);
         }
         let user = fetch_user(&conn, target_id).await?;
@@ -514,31 +481,22 @@ impl UserMutationRoot {
         let uid = i64::from(user_id);
         let mut rows = conn
             .query("SELECT password FROM useraccount WHERE id = ?1", (uid,))
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            .await?;
         let row = rows
             .next()
-            .await
-            .map_err(|err| Error::new(err.to_string()))?
+            .await?
             .ok_or_else(|| Error::new(format!("user {user_id} not found")))?;
-        let current_password = row
-            .get::<String>(0)
-            .map_err(|err| Error::new(err.to_string()))?;
+        let current_password = row.get::<String>(0)?;
         if !bcrypt::verify(&current_password, &input.old_password).await {
             return Err(Error::new("The old password is incorrect"));
         }
-        let new_hash = bcrypt::encrypt_password_async(&input.new_password)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let new_hash = bcrypt::encrypt_password_async(&input.new_password).await?;
         conn.execute(
             "UPDATE useraccount SET password = ?1 WHERE id = ?2",
             (new_hash.as_str(), uid),
         )
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-        session::bump(&conn, uid)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        .await?;
+        session::bump(&conn, uid).await?;
         Ok(SetPasswordPayload {
             client_mutation_id: input.client_mutation_id,
         })

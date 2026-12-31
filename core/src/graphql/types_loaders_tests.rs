@@ -47,7 +47,7 @@ impl TestQuery {
         loader
             .load_one(id)
             .await
-            .map_err(|err| async_graphql::Error::new(err.as_ref().clone()))
+            .map_err(async_graphql::Error::from)
     }
 
     async fn manga(&self, ctx: &Context<'_>, id: i32) -> Result<Option<MangaType>> {
@@ -55,7 +55,7 @@ impl TestQuery {
         loader
             .load_one(id)
             .await
-            .map_err(|err| async_graphql::Error::new(err.as_ref().clone()))
+            .map_err(async_graphql::Error::from)
     }
 
     async fn chapter(&self, ctx: &Context<'_>, id: i32) -> Result<Option<ChapterType>> {
@@ -63,7 +63,7 @@ impl TestQuery {
         loader
             .load_one(id)
             .await
-            .map_err(|err| async_graphql::Error::new(err.as_ref().clone()))
+            .map_err(async_graphql::Error::from)
     }
 
     async fn extension(
@@ -75,7 +75,7 @@ impl TestQuery {
         loader
             .load_one(pkg_name)
             .await
-            .map_err(|err| async_graphql::Error::new(err.as_ref().clone()))
+            .map_err(async_graphql::Error::from)
     }
 
     async fn extension_store(
@@ -87,7 +87,7 @@ impl TestQuery {
         loader
             .load_one(index_url)
             .await
-            .map_err(|err| async_graphql::Error::new(err.as_ref().clone()))
+            .map_err(async_graphql::Error::from)
     }
 
     async fn source(&self, ctx: &Context<'_>, id: LongString) -> Result<Option<SourceType>> {
@@ -95,7 +95,7 @@ impl TestQuery {
         loader
             .load_one(id.value())
             .await
-            .map_err(|err| async_graphql::Error::new(err.as_ref().clone()))
+            .map_err(async_graphql::Error::from)
     }
 
     async fn global_meta(&self, ctx: &Context<'_>, key: String) -> Result<Option<GlobalMetaType>> {
@@ -103,7 +103,7 @@ impl TestQuery {
         loader
             .load_one(key)
             .await
-            .map_err(|err| async_graphql::Error::new(err.as_ref().clone()))
+            .map_err(async_graphql::Error::from)
     }
 
     async fn user(&self, ctx: &Context<'_>, id: i32) -> Result<Option<UserType>> {
@@ -111,7 +111,7 @@ impl TestQuery {
         loader
             .load_one(id)
             .await
-            .map_err(|err| async_graphql::Error::new(err.as_ref().clone()))
+            .map_err(async_graphql::Error::from)
     }
 
     async fn track_record(&self, ctx: &Context<'_>, id: i32) -> Result<Option<TrackRecordType>> {
@@ -119,7 +119,7 @@ impl TestQuery {
         loader
             .load_one(id)
             .await
-            .map_err(|err| async_graphql::Error::new(err.as_ref().clone()))
+            .map_err(async_graphql::Error::from)
     }
 
     async fn tracker(&self, ctx: &Context<'_>, id: i32) -> Result<Option<TrackerType>> {
@@ -127,7 +127,7 @@ impl TestQuery {
         loader
             .load_one(id)
             .await
-            .map_err(|err| async_graphql::Error::new(err.as_ref().clone()))
+            .map_err(async_graphql::Error::from)
     }
 
     async fn backup_status(&self) -> BackupRestoreStatus {

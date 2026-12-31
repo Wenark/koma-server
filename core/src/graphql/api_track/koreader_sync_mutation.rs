@@ -63,13 +63,8 @@ async fn load_chapter_with_user_data(
     );
     let mut rows = conn
         .query(&sql, [i64::from(user_id), i64::from(chapter_id)])
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    if let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+        .await?;
+    if let Some(row) = rows.next().await? {
         let chapter = ChapterType::from_row(&row).map_err(Error::from)?;
         Ok(Some(chapter))
     } else {
@@ -110,8 +105,7 @@ impl KoreaderSyncMutationRoot {
                 &input.username,
                 &input.password,
             )
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            .await?;
         Ok(KoSyncConnectPayload {
             client_mutation_id: input.client_mutation_id,
             status: KoSyncStatusPayload {
@@ -144,10 +138,7 @@ impl KoreaderSyncMutationRoot {
             &runtime.downloads_root,
             &runtime.os_name,
         );
-        service
-            .logout(i64::from(user_id))
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        service.logout(i64::from(user_id)).await?;
         Ok(LogoutKoSyncAccountPayload {
             client_mutation_id: input.client_mutation_id,
             status: KoSyncStatusPayload {
@@ -184,8 +175,7 @@ impl KoreaderSyncMutationRoot {
                 );
                 service
                     .push_progress(i64::from(user_id), input.chapter_id)
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                    .await?;
                 let chapter = load_chapter_with_user_data(&conn, user_id, input.chapter_id).await?;
                 Ok(Some(PushKoSyncProgressPayload {
                     client_mutation_id: input.client_mutation_id,
@@ -222,7 +212,7 @@ impl KoreaderSyncMutationRoot {
             let sync_result = service
                 .check_and_pull_progress(i64::from(user_id), input.chapter_id)
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                ?;
             let mut sync_conflict = None;
             if let Some(result) = sync_result {
                 if result.is_conflict {
@@ -244,7 +234,7 @@ impl KoreaderSyncMutationRoot {
                         ],
                     )
                     .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                    ?;
                 }
             }
             let chapter = load_chapter_with_user_data(&conn, user_id, input.chapter_id).await?;

@@ -270,9 +270,7 @@ fn resolve_display_score(ctx: &Context<'_>, tracker_id: i32, track: &Track) -> R
     let Some(tracker) = manager.get_tracker(tracker_id) else {
         return Ok(String::new());
     };
-    tracker
-        .display_score(user_id, track)
-        .map_err(|err| Error::new(err.to_string()))
+    tracker.display_score(user_id, track).map_err(Error::from)
 }
 
 #[derive(Clone, Debug, PartialEq, SimpleObject)]

@@ -165,7 +165,7 @@ async fn change_settings(
             })
         })
         .await
-        .map_err(|err| Error::new(err.to_string()))
+        .map_err(Error::from)
         .and_then(|res| res.map_err(Error::from));
         if let Err(err) = config_result {
             if let Some(snapshot) = previous.as_deref()

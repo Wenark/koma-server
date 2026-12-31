@@ -74,13 +74,8 @@ pub async fn fetch_track_record_by_id(
     );
     let mut rows = conn
         .query(&sql, [i64::from(record_id), i64::from(user_id)])
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    if let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+        .await?;
+    if let Some(row) = rows.next().await? {
         Ok(Some(TrackRecordType::from_row(&row).map_err(Error::from)?))
     } else {
         Ok(None)
@@ -106,13 +101,8 @@ pub async fn fetch_track_record_by_manga_tracker(
                 i64::from(user_id),
             ],
         )
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    if let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+        .await?;
+    if let Some(row) = rows.next().await? {
         Ok(Some(TrackRecordType::from_row(&row).map_err(Error::from)?))
     } else {
         Ok(None)
@@ -130,14 +120,9 @@ pub async fn fetch_track_records_by_manga(
     );
     let mut rows = conn
         .query(&sql, [i64::from(manga_id), i64::from(user_id)])
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+        .await?;
     let mut out = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    while let Some(row) = rows.next().await? {
         out.push(TrackRecordType::from_row(&row).map_err(Error::from)?);
     }
     Ok(out)
@@ -210,16 +195,13 @@ async fn insert_track_record(conn: &Connection, user_id: i32, track: &Track) -> 
             ],
         )
         .await
-        .map_err(|err| Error::new(err.to_string()))?;
+        ?;
     let row = rows
         .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
+        .await?
         .ok_or_else(|| Error::new("Failed to insert track record"))?;
-    let id = row
-        .get::<i64>(0)
-        .map_err(|err| Error::new(err.to_string()))?;
-    i32::try_from(id).map_err(|err| Error::new(err.to_string()))
+    let id = row.get::<i64>(0)?;
+    i32::try_from(id).map_err(Error::from)
 }
 
 async fn update_track_record(conn: &Connection, user_id: i32, track: &Track) -> Result<i32> {
@@ -245,7 +227,7 @@ async fn update_track_record(conn: &Connection, user_id: i32, track: &Track) -> 
         ],
     )
     .await
-    .map_err(|err| Error::new(err.to_string()))?;
+    ?;
     Ok(id)
 }
 
@@ -277,15 +259,9 @@ async fn query_max_read_chapter_number(
             [i64::from(user_id), i64::from(manga_id)],
         )
         .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    if let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
-        let num = row
-            .get::<f64>(0)
-            .map_err(|err| Error::new(err.to_string()))?;
+        ?;
+    if let Some(row) = rows.next().await? {
+        let num = row.get::<f64>(0)?;
         Ok(Some(num))
     } else {
         Ok(None)
@@ -303,15 +279,9 @@ async fn query_oldest_read_at(
             [i64::from(user_id), i64::from(manga_id)],
         )
         .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    if let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
-        let ts = row
-            .get::<i64>(0)
-            .map_err(|err| Error::new(err.to_string()))?;
+        ?;
+    if let Some(row) = rows.next().await? {
+        let ts = row.get::<i64>(0)?;
         Ok(Some(ts))
     } else {
         Ok(None)
@@ -332,13 +302,8 @@ async fn find_track_for_bind(
     );
     let mut rows = conn
         .query(&search_sql, [i64::from(tracker_id), remote_id])
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    if let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+        .await?;
+    if let Some(row) = rows.next().await? {
         let search = TrackSearchType::from_row(&row).map_err(Error::from)?;
         let mut track = Track::create(search.tracker_id);
         track.manga_id = manga_id;
@@ -359,12 +324,10 @@ async fn find_track_for_bind(
             &rec_sql,
             [i64::from(tracker_id), remote_id, i64::from(user_id)],
         )
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+        .await?;
     let row = rec_rows
         .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
+        .await?
         .ok_or_else(|| Error::new("Track search or record not found"))?;
     let record = TrackRecordType::from_row(&row).map_err(Error::from)?;
     let mut track = record_to_track(&record);
@@ -389,10 +352,7 @@ pub async fn bind(
         .ok_or_else(|| Error::new("Tracker not found"))?;
     let chapter_number = query_max_read_chapter_number(conn, user_id, manga_id).await?;
     let has_read_chapters = chapter_number.is_some();
-    tracker
-        .bind(user_id, &mut track, has_read_chapters)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    tracker.bind(user_id, &mut track, has_read_chapters).await?;
     let record_id = upsert_track_record(conn, user_id, &mut track).await?;
 
     let last_chapter_read =
@@ -465,10 +425,7 @@ pub async fn refresh(
         .get_tracker(record.tracker_id)
         .ok_or_else(|| Error::new("Tracker not found"))?;
     let mut track = record_to_track(&record);
-    tracker
-        .refresh(user_id, &mut track)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    tracker.refresh(user_id, &mut track).await?;
     upsert_track_record(conn, user_id, &mut track).await?;
     Ok(())
 }
@@ -487,17 +444,13 @@ pub async fn unbind(
         && let Some(deletable) = manager.get_deletable(record.tracker_id)
     {
         let track = record_to_track(&record);
-        deletable
-            .delete(user_id, &track)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        deletable.delete(user_id, &track).await?;
     }
     conn.execute(
         "DELETE FROM trackrecord WHERE id = ? AND user_id = ?",
         [i64::from(record_id), i64::from(user_id)],
     )
-    .await
-    .map_err(|err| Error::new(err.to_string()))?;
+    .await?;
     Ok(())
 }
 
@@ -550,17 +503,13 @@ pub async fn update(
         }
     }
     if let Some(score_string) = params.score_string {
-        let scores = tracker
-            .score_list(user_id)
-            .map_err(|err| Error::new(err.to_string()))?;
+        let scores = tracker.score_list(user_id)?;
         let index = scores
             .iter()
             .position(|item| item == &score_string)
             .and_then(|pos| i32::try_from(pos).ok())
             .unwrap_or(-1);
-        track.score = tracker
-            .index_to_score(user_id, index)
-            .map_err(|err| Error::new(err.to_string()))?;
+        track.score = tracker.index_to_score(user_id, index)?;
     }
     if let Some(start_date) = params.start_date {
         track.started_reading_date = start_date;
@@ -572,10 +521,7 @@ pub async fn update(
         track.is_private = private;
     }
 
-    tracker
-        .update(user_id, &mut track, false)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    tracker.update(user_id, &mut track, false).await?;
     upsert_track_record(conn, user_id, &mut track).await?;
     Ok(())
 }
