@@ -16,49 +16,36 @@ pub struct ScheduleTiming {
 
 #[must_use]
 pub fn partition_categories(
-    categories: &[Category],
+    categories: Vec<Category>,
     force_all: bool,
-) -> (Vec<Category>, Vec<Category>, Vec<Category>) {
-    let mut excluded = Vec::new();
-    let mut included = Vec::new();
-    let mut unset = Vec::new();
-
-    for category in categories {
-        match category.include_in_update {
-            IncludeOrExclude::Exclude => excluded.push(category.clone()),
-            IncludeOrExclude::Include => included.push(category.clone()),
-            IncludeOrExclude::Unset => unset.push(category.clone()),
-        }
-    }
-
-    let to_update = if force_all {
-        categories.to_vec()
-    } else if included.is_empty() {
-        unset
-    } else {
-        included
-    };
-
-    let to_update_ids: HashSet<i32> = to_update.iter().map(|cat| cat.id).collect();
-    let skipped = categories
+) -> (Vec<Category>, Vec<Category>, HashSet<i32>) {
+    let excluded = categories
         .iter()
-        .filter(|cat| !to_update_ids.contains(&cat.id))
-        .cloned()
+        .filter(|cat| cat.include_in_update == IncludeOrExclude::Exclude)
+        .map(|cat| cat.id)
         .collect();
-
+    let target = if categories
+        .iter()
+        .any(|cat| cat.include_in_update == IncludeOrExclude::Include)
+    {
+        IncludeOrExclude::Include
+    } else {
+        IncludeOrExclude::Unset
+    };
+    let (to_update, skipped) = categories
+        .into_iter()
+        .partition(|cat| force_all || cat.include_in_update == target);
     (to_update, skipped, excluded)
 }
 
 #[must_use]
-pub fn filter_mangas(
-    mangas: &[Manga],
+pub fn filter_mangas<S: std::hash::BuildHasher>(
+    mangas: Vec<Manga>,
     mangas_to_categories: &IndexMap<i32, Vec<Category>>,
-    excluded_categories: &[Category],
+    excluded_ids: &HashSet<i32, S>,
     rules: SkipRules,
     force_all: bool,
 ) -> (Vec<Manga>, Vec<Manga>) {
-    let excluded_ids: HashSet<i32> = excluded_categories.iter().map(|cat| cat.id).collect();
-
     let mut to_update = Vec::new();
     let mut skipped = Vec::new();
 
@@ -75,9 +62,9 @@ pub fn filter_mangas(
                     .is_some_and(|cats| cats.iter().any(|cat| excluded_ids.contains(&cat.id))));
 
         if passes {
-            to_update.push(manga.clone());
+            to_update.push(manga);
         } else {
-            skipped.push(manga.clone());
+            skipped.push(manga);
         }
     }
 

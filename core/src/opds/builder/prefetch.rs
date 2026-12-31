@@ -34,7 +34,7 @@ pub fn shutdown_prefetch() {
     }
 }
 
-fn claim_batch(chapters: &[OpdsChapterListAcqEntry]) -> Vec<(i32, i32)> {
+fn claim_batch<'a>(chapters: impl Iterator<Item = &'a OpdsChapterListAcqEntry>) -> Vec<(i32, i32)> {
     let Ok(mut scheduled) = SCHEDULED.lock() else {
         return Vec::new();
     };
@@ -96,7 +96,10 @@ fn prefetch_sender() -> Option<mpsc::Sender<PrefetchJob>> {
     Some(tx)
 }
 
-pub fn prefetch_page_counts(deps: &OpdsDeps, chapters: &[OpdsChapterListAcqEntry]) {
+pub fn prefetch_page_counts<'a>(
+    deps: &OpdsDeps,
+    chapters: impl Iterator<Item = &'a OpdsChapterListAcqEntry>,
+) {
     let batch = claim_batch(chapters);
     if batch.is_empty() {
         return;

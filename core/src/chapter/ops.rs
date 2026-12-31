@@ -1,5 +1,6 @@
 use crate::library::{ChapterExtra, save_chapter_extra};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::hash::BuildHasher;
 
 use crate::db::Connection;
@@ -1251,6 +1252,13 @@ pub async fn get_recent_chapters(
         });
     };
     let limit = i64::try_from(PAGINATION_FACTOR + 1).unwrap_or(51);
+    let mut chapter_cols = String::new();
+    for col in CHAPTER_COLUMNS.split(", ") {
+        if !chapter_cols.is_empty() {
+            chapter_cols.push_str(", ");
+        }
+        let _ = write!(chapter_cols, "c.{col}");
+    }
     let sql = format!(
         "SELECT {chapter_cols}, \
          m.id, m.source, m.url, m.title, m.thumbnail_url, m.thumbnail_url_last_fetched, \
@@ -1262,11 +1270,6 @@ pub async fn get_recent_chapters(
          INNER JOIN mangauser mu ON mu.manga = m.id AND mu.user_id = ?1 \
          WHERE mu.in_library = 1 AND c.fetched_at > mu.in_library_at \
          ORDER BY c.fetched_at DESC LIMIT ?2 OFFSET ?3",
-        chapter_cols = CHAPTER_COLUMNS
-            .split(", ")
-            .map(|col| format!("c.{col}"))
-            .collect::<Vec<_>>()
-            .join(", ")
     );
     let mut rows = conn.query(&sql, (user_id, limit, offset)).await?;
     let mut items = Vec::with_capacity(PAGINATION_FACTOR + 1);

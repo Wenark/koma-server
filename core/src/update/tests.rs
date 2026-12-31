@@ -262,21 +262,21 @@ fn partition_categories_respects_include_exclude_unset_and_force_all() {
     let unset = make_category(3, "Unset", IncludeOrExclude::Unset);
 
     let (to_update, skipped, excluded) =
-        partition_categories(&[inc.clone(), exc.clone(), unset.clone()], false);
+        partition_categories(vec![inc.clone(), exc.clone(), unset.clone()], false);
     assert_eq!(to_update.len(), 1);
     assert_eq!(to_update[0].id, 1);
     assert_eq!(skipped.len(), 2);
     assert_eq!(excluded.len(), 1);
-    assert_eq!(excluded[0].id, 2);
+    assert!(excluded.contains(&2));
 
     let (to_update_no_inc, skipped_no_inc, _) =
-        partition_categories(&[exc.clone(), unset.clone()], false);
+        partition_categories(vec![exc.clone(), unset.clone()], false);
     assert_eq!(to_update_no_inc.len(), 1);
     assert_eq!(to_update_no_inc[0].id, 3);
     assert_eq!(skipped_no_inc.len(), 1);
     assert_eq!(skipped_no_inc[0].id, 2);
 
-    let (to_update_forced, skipped_forced, _) = partition_categories(&[inc, exc, unset], true);
+    let (to_update_forced, skipped_forced, _) = partition_categories(vec![inc, exc, unset], true);
     assert_eq!(to_update_forced.len(), 3);
     assert_eq!(skipped_forced.len(), 0);
 }
@@ -327,8 +327,13 @@ fn filter_mangas_applies_all_skip_rules_and_sorts_case_insensitively() {
         m_excluded_cat,
     ];
 
-    let (to_update, skipped) =
-        filter_mangas(&all, &manga_cats, &[exc_cat], SkipRules::default(), false);
+    let (to_update, skipped) = filter_mangas(
+        all,
+        &manga_cats,
+        &std::collections::HashSet::from([exc_cat.id]),
+        SkipRules::default(),
+        false,
+    );
 
     let titles: Vec<&str> = to_update.iter().map(|m| m.title.as_ref()).collect();
     assert_eq!(titles, vec!["Alpha", "beta", "Uninitialized"]);

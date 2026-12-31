@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -362,13 +363,13 @@ impl reqwest::cookie::CookieStore for Store {
     }
 
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {
-        let value = self
-            .lock()
-            .jar
-            .get_request_values(url)
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let mut value = String::new();
+        for (name, content) in self.lock().jar.get_request_values(url) {
+            if !value.is_empty() {
+                value.push_str("; ");
+            }
+            write!(value, "{name}={content}").ok()?;
+        }
         if value.is_empty() {
             return None;
         }
