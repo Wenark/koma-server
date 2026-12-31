@@ -1,5 +1,3 @@
-use std::sync::Mutex;
-
 use serde::Deserialize;
 
 use crate::date;
@@ -7,6 +5,7 @@ use crate::http::{HttpClient, HttpRequest, form_body, query_param, take_utf16};
 use crate::json::json_string;
 use crate::model::{Track, TrackSearch};
 use crate::num::{is_one, java_double_to_string, to_int};
+use crate::pkce::PkceStore;
 use crate::preferences::TrackerPreferences;
 use crate::{DeletableTracker, TrackError, TrackResult, Tracker, extract_token};
 
@@ -235,7 +234,7 @@ pub struct MyAnimeList {
     id: i32,
     http: HttpClient,
     preferences: TrackerPreferences,
-    code_verifier: Mutex<String>,
+    pkce: PkceStore,
 }
 
 #[derive(Deserialize)]
@@ -262,22 +261,13 @@ impl MyAnimeList {
             id,
             http,
             preferences,
-            code_verifier: Mutex::new(String::new()),
+            pkce: PkceStore::new(),
         }
     }
 
-    pub fn begin_auth(&self) -> String {
-        let verifier = generate_code_verifier().unwrap_or_default();
-        if let Ok(mut stored) = self.code_verifier.lock() {
-            (*stored).clone_from(&verifier);
-        }
-        authorize_url(&verifier)
-    }
-
-    fn stored_verifier(&self) -> String {
-        self.code_verifier
-            .lock()
-            .map_or_else(|_| String::new(), |value| value.clone())
+    pub fn begin_auth(&self) -> TrackResult<String> {
+        let (state, verifier) = self.pkce.issue(generate_code_verifier)?;
+        Ok(format!("{}&state={state}", authorize_url(&verifier)))
     }
 
     pub fn load_oauth(&self, user_id: i32) -> Option<MalOAuth> {
@@ -288,6 +278,13 @@ impl MyAnimeList {
         let token = oauth.map_or_else(|| "null".to_owned(), MalOAuth::to_json);
         self.preferences
             .set_track_token(user_id, self.id, Some(&token));
+    }
+
+    fn try_save_oauth(&self, user_id: i32, oauth: Option<&MalOAuth>) -> TrackResult<()> {
+        let token = oauth.map_or_else(|| "null".to_owned(), MalOAuth::to_json);
+        self.preferences
+            .try_set_track_token(user_id, self.id, Some(&token))
+            .map_err(TrackError::from)
     }
 
     async fn auth_headers(&self, user_id: i32) -> TrackResult<Vec<(String, String)>> {
@@ -335,7 +332,7 @@ impl MyAnimeList {
         let oauth = MalOAuth::from_json(&response.body).ok_or_else(|| {
             TrackError::TokenRefreshFailed("MAL: Failed to refresh account token".to_owned())
         })?;
-        self.save_oauth(user_id, Some(&oauth));
+        self.try_save_oauth(user_id, Some(&oauth))?;
         Ok(oauth)
     }
 
@@ -434,11 +431,20 @@ impl MyAnimeList {
     }
 
     pub async fn login(&self, user_id: i32, auth_code: &str) -> TrackResult<()> {
-        let verifier = self.stored_verifier();
+        self.login_with_state(user_id, auth_code, None).await
+    }
+
+    async fn login_with_state(
+        &self,
+        user_id: i32,
+        auth_code: &str,
+        state: Option<&str>,
+    ) -> TrackResult<()> {
+        let verifier = self.pkce.take(state)?;
         let oauth = self.access_token(auth_code, &verifier).await?;
-        self.save_oauth(user_id, Some(&oauth));
+        self.try_save_oauth(user_id, Some(&oauth))?;
         let username = self.current_user(user_id).await?;
-        self.save_credentials(user_id, &username, &oauth.access_token);
+        self.try_save_credentials(user_id, &username, &oauth.access_token)?;
         Ok(())
     }
 }
@@ -722,12 +728,20 @@ impl Tracker for MyAnimeList {
     }
 
     fn auth_url(&self) -> Option<String> {
-        Some(self.begin_auth())
+        match self.begin_auth() {
+            Ok(url) => Some(url),
+            Err(error) => {
+                eprintln!("Failed to generate {} auth URL: {error}", self.name());
+                None
+            }
+        }
     }
 
     async fn auth_callback(&self, user_id: i32, url: &str) -> TrackResult<()> {
         let code = extract_token(url, "code").ok_or_else(|| TrackError::io("cannot find token"))?;
-        self.login(user_id, &code).await
+        let state = extract_token(url, "state");
+        self.login_with_state(user_id, &code, state.as_deref())
+            .await
     }
 
     async fn login_impl(&self, user_id: i32, _username: &str, password: &str) -> TrackResult<()> {
@@ -790,5 +804,32 @@ impl MalOAuth {
                 None => date::now_millis() / 1000,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod pkce_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::MemoryStore;
+
+    #[test]
+    fn second_auth_url_does_not_invalidate_first_attempt() {
+        let tracker = MyAnimeList::new(
+            1,
+            HttpClient::new(),
+            TrackerPreferences::new(Arc::new(MemoryStore::new())),
+        );
+        let first_url = tracker.auth_url().unwrap();
+        let second_url = tracker.auth_url().unwrap();
+        let first_state = extract_token(&first_url, "state").unwrap();
+        let first_challenge = extract_token(&first_url, "code_challenge").unwrap();
+        let second_state = extract_token(&second_url, "state").unwrap();
+        assert_ne!(first_state, second_state);
+
+        let verifier = tracker.pkce.take(Some(&first_state)).unwrap();
+        assert_eq!(verifier, first_challenge);
+        assert!(tracker.pkce.take(Some(&first_state)).is_err());
     }
 }

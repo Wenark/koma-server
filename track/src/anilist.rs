@@ -594,6 +594,13 @@ impl Anilist {
             .set_track_token(user_id, self.id, Some(&token));
     }
 
+    fn try_save_oauth(&self, user_id: i32, oauth: Option<&AlOAuth>) -> TrackResult<()> {
+        let token = oauth.map_or_else(|| "null".to_owned(), AlOAuth::to_json);
+        self.preferences
+            .try_set_track_token(user_id, self.id, Some(&token))
+            .map_err(TrackError::from)
+    }
+
     fn auth_headers(&self, user_id: i32) -> TrackResult<Vec<(String, String)>> {
         if self.get_if_auth_expired(user_id) {
             return Err(TrackError::TokenExpired);
@@ -695,11 +702,11 @@ impl Anilist {
 
     pub async fn login(&self, user_id: i32, token: &str) -> TrackResult<()> {
         let oauth = Self::create_oauth(token);
-        self.save_oauth(user_id, Some(&oauth));
+        self.try_save_oauth(user_id, Some(&oauth))?;
         let (username, score_type) = self.current_user(user_id).await?;
         self.preferences
-            .set_score_type(user_id, self.id, &score_type);
-        self.save_credentials(user_id, &username.to_string(), &oauth.access_token);
+            .try_set_score_type(user_id, self.id, &score_type)?;
+        self.try_save_credentials(user_id, &username.to_string(), &oauth.access_token)?;
         Ok(())
     }
 }

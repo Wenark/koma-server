@@ -331,6 +331,13 @@ impl Kitsu {
             .set_track_token(user_id, self.id, Some(&token));
     }
 
+    fn try_save_token(&self, user_id: i32, oauth: Option<&KitsuOAuth>) -> TrackResult<()> {
+        let token = oauth.map_or_else(|| "null".to_owned(), KitsuOAuth::to_json);
+        self.preferences
+            .try_set_track_token(user_id, self.id, Some(&token))
+            .map_err(TrackError::from)
+    }
+
     async fn auth_headers(&self, user_id: i32) -> TrackResult<Vec<(String, String)>> {
         let mut oauth = self
             .restore_token(user_id)
@@ -345,7 +352,7 @@ impl Kitsu {
             if response.is_success() {
                 let refreshed = KitsuOAuth::from_json(&response.body)
                     .ok_or_else(|| TrackError::message("cannot parse token response"))?;
-                self.save_token(user_id, Some(&refreshed));
+                self.try_save_token(user_id, Some(&refreshed))?;
                 oauth = refreshed;
             }
         }
@@ -688,9 +695,9 @@ impl Tracker for Kitsu {
 
     async fn login_impl(&self, user_id: i32, username: &str, password: &str) -> TrackResult<()> {
         let token = self.login_credentials(username, password).await?;
-        self.save_token(user_id, Some(&token));
+        self.try_save_token(user_id, Some(&token))?;
         let kitsu_user_id = self.current_user(user_id).await?;
-        self.save_credentials(user_id, username, &kitsu_user_id);
+        self.try_save_credentials(user_id, username, &kitsu_user_id)?;
         Ok(())
     }
 

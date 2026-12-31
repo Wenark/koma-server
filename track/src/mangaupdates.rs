@@ -562,7 +562,7 @@ impl Tracker for MangaUpdates {
             .execute_success(&authenticate_request(username, password))
             .await?;
         let context = parse_login_response(&body)?;
-        self.save_credentials(user_id, &context.uid.to_string(), &context.session_token);
+        self.try_save_credentials(user_id, &context.uid.to_string(), &context.session_token)?;
         Ok(())
     }
 }

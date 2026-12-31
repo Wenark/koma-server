@@ -12,6 +12,7 @@ pub mod mangaupdates;
 pub mod model;
 pub mod myanimelist;
 pub mod num;
+pub mod pkce;
 pub mod preferences;
 pub mod shared_prefs;
 pub mod shikimori;
@@ -52,6 +53,18 @@ impl std::fmt::Display for TrackError {
 }
 
 impl std::error::Error for TrackError {}
+
+impl From<std::io::Error> for TrackError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.to_string())
+    }
+}
+
+impl From<serde_json::Error> for TrackError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Message(error.to_string())
+    }
+}
 
 pub type TrackResult<T> = Result<T, TrackError>;
 
@@ -153,6 +166,17 @@ pub trait Tracker: Send + Sync {
     fn save_credentials(&self, user_id: i32, username: &str, password: &str) {
         self.preferences()
             .set_track_credentials(user_id, self.id(), username, password);
+    }
+
+    fn try_save_credentials(
+        &self,
+        user_id: i32,
+        username: &str,
+        password: &str,
+    ) -> TrackResult<()> {
+        self.preferences()
+            .try_set_track_credentials(user_id, self.id(), username, password)
+            .map_err(TrackError::from)
     }
 
     fn get_if_auth_expired(&self, user_id: i32) -> bool {
