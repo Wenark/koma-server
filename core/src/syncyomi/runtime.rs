@@ -245,8 +245,12 @@ impl SyncRuntime {
             return;
         }
         let conn = self.inner.db.connection();
-        if is_sync_enabled(&conn, user_id).await {
-            let _ = self.inner.prefs.remember_deleted_category(user_id, uid);
+        if is_sync_enabled(&conn, user_id).await
+            && let Err(error) = self.inner.prefs.remember_deleted_category(user_id, uid)
+        {
+            eprintln!(
+                "Warning: failed to persist deleted category tombstone for user {user_id}: {error}"
+            );
         }
     }
 
@@ -280,12 +284,15 @@ impl SyncRuntime {
             } else {
                 &[]
             };
-            let _ = self.inner.prefs.record_chapter_list_change(
-                user_id,
-                removed,
-                &added_keys,
-                now_secs,
-            );
+            if let Err(error) =
+                self.inner
+                    .prefs
+                    .record_chapter_list_change(user_id, removed, &added_keys, now_secs)
+            {
+                eprintln!(
+                    "Warning: failed to persist chapter deletion tombstones for user {user_id}: {error}"
+                );
+            }
         }
     }
 
@@ -301,10 +308,15 @@ impl SyncRuntime {
             return;
         }
         let key = tracker_unlink_key(source_id, manga_url, tracker_id);
-        let _ = self
-            .inner
-            .prefs
-            .remember_tracker_unlink(user_id, key, now_epoch_seconds());
+        if let Err(error) =
+            self.inner
+                .prefs
+                .remember_tracker_unlink(user_id, key, now_epoch_seconds())
+        {
+            eprintln!(
+                "Warning: failed to persist tracker unlink tombstone for user {user_id}: {error}"
+            );
+        }
     }
 
     pub fn cancel_tracker_unlink(
@@ -315,7 +327,11 @@ impl SyncRuntime {
         tracker_id: i32,
     ) {
         let key = tracker_unlink_key(source_id, manga_url, tracker_id);
-        let _ = self.inner.prefs.cancel_tracker_unlink(user_id, &key);
+        if let Err(error) = self.inner.prefs.cancel_tracker_unlink(user_id, &key) {
+            eprintln!(
+                "Warning: failed to clear tracker unlink tombstone for user {user_id}: {error}"
+            );
+        }
     }
 
     fn user_mutex(&self, user_id: i32) -> Arc<AsyncMutex<()>> {
@@ -373,7 +389,9 @@ impl SyncRuntime {
                         .collect();
                     for user_id in due {
                         let now_ms = now_epoch_millis();
-                        let _ = self.inner.prefs.set_last_scheduled_sync_ms(user_id, now_ms);
+                        if let Err(error) = self.inner.prefs.set_last_scheduled_sync_ms(user_id, now_ms) {
+                            eprintln!("Warning: failed to persist scheduled sync timestamp for user {user_id}: {error}");
+                        }
                         if let Some(entry) = schedules.get_mut(&user_id) {
                             entry.next_fire = now + entry.interval;
                         }
@@ -404,7 +422,9 @@ impl SyncRuntime {
                 guard.remove(&user_id);
             }
             self.inner.states.set_sync_state(user_id, None);
-            let _ = self.inner.prefs.remove_user(user_id);
+            if let Err(error) = self.inner.prefs.remove_user(user_id) {
+                eprintln!("Warning: failed to remove SyncYomi state for user {user_id}: {error}");
+            }
         }
     }
 
@@ -418,15 +438,23 @@ impl SyncRuntime {
             return;
         };
         let host = normalize_host(&config.host);
-        if !host.is_empty() || !config.api_key.is_empty() {
-            let _ = self
+        if (!host.is_empty() || !config.api_key.is_empty())
+            && let Err(error) = self
                 .inner
                 .prefs
-                .ensure_endpoint(user_id, &host, &config.api_key);
+                .ensure_endpoint(user_id, &host, &config.api_key)
+        {
+            eprintln!(
+                "Warning: failed to persist SyncYomi endpoint state for user {user_id}: {error}"
+            );
         }
         if !config.enabled || config.interval.is_zero() {
             schedules.remove(&user_id);
-            let _ = self.inner.prefs.clear_last_scheduled_sync(user_id);
+            if let Err(error) = self.inner.prefs.clear_last_scheduled_sync(user_id) {
+                eprintln!(
+                    "Warning: failed to clear scheduled sync timestamp for user {user_id}: {error}"
+                );
+            }
             return;
         }
         if let Some(existing) = schedules.get(&user_id)
@@ -441,7 +469,11 @@ impl SyncRuntime {
                 .interval
                 .saturating_sub(Duration::from_millis(elapsed_ms))
         } else {
-            let _ = self.inner.prefs.set_last_scheduled_sync_ms(user_id, now_ms);
+            if let Err(error) = self.inner.prefs.set_last_scheduled_sync_ms(user_id, now_ms) {
+                eprintln!(
+                    "Warning: failed to initialize scheduled sync timestamp for user {user_id}: {error}"
+                );
+            }
             config.interval
         };
         schedules.insert(
