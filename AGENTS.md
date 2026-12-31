@@ -2,10 +2,8 @@
 Open work and claims: `docs/MAP.md`. Decisions: ADRs in `docs/DECISIONS.md` are accepted; search `docs/DECISIONS.md` / `docs/GLOSSARY.md` when a question touches them, do not re-ask. Behavioral rules: `docs/RULES.md`. Historical plans, audits, handoff, and optimization guides: `docs/archive/`.
 
 ## Standing Rules
-- **No comments:** do not write code comments (`//`, `///`, `//!`, `/* */`, `#`) in code you write. Exceptions: the markers rust-anything requires (`// INFALLIBLE: <why>`, `// SAFETY: <why>`), `#!` shebangs, and files rust-anything generates. Comments drift and mislead agents.
-- **Lint configs (user-set, do not loosen):** `pyproject.toml` (ty: all rules error; ruff E,F,B,I,UP,ANN,RUF), clippy `unwrap_used`/`expect_used`/`panic`/`todo`/`unimplemented` = deny in every crate (`clippy.toml` allows them only in tests).
-- **Rust:** zero `unsafe`, zero production `.unwrap()` / `.expect()` / `panic!()` (except `// INFALLIBLE:` cases gate accepts), zero pedantic warnings, functions < 100 lines. New crates set `unsafe_code = "forbid"` and `clippy::pedantic` in `[lints]`.
-- **Agent reports:** paste the raw last lines of `cargo clippy --all-targets -- -D warnings` and the `test result` lines verbatim; a summary saying "pass" is not accepted (agents twice reported clippy clean while `map_unwrap_or`/`assigning_clones` failed).
+- **No comments:** never write code comments (`//`, `///`, `//!`, `/* */`, `#`); only `// INFALLIBLE: <why>`, `// SAFETY: <why>`, and `#!` shebangs are allowed.
+- **Do not loosen lints:** never weaken `Cargo.toml`, `clippy.toml`, `pyproject.toml`, or add `#[allow(...)]` to silence checks. New crates must set `[lints] workspace = true`.
 
 ## Known Toolchain & Crate Gotchas
 - **turso = { version = "=0.9.0-pre.8"**, default-features = false }: MUST keep default-features = false so turso does not enable C-backed mimalloc (#[global_allocator] hijack).
@@ -13,11 +11,9 @@ Open work and claims: `docs/MAP.md`. Decisions: ADRs in `docs/DECISIONS.md` are 
 
 
 ## Verification Gates (Run Before Every Commit)
-From the repo root:
+From the repo root (Windows: `py -3 scripts/check.py` or `python scripts/check.py`):
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+python3 scripts/check.py
 ```
 ## Resume Checklist
 1. `git status` on `main`.
