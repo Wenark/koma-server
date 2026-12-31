@@ -19,7 +19,6 @@ H2_SHA256 = "29b70e427cc1c40cdc376283adbb0cc62853073797bb5fe5761f81fe73d57ce0"
 H2_URL = (
     f"https://repo1.maven.org/maven2/com/h2database/h2/{H2_VERSION}/h2-{H2_VERSION}.jar"
 )
-ALLOWED_RS = re.compile(r"^//\s*(INFALLIBLE|SAFETY):\s*\S")
 IDENT_CHARS = frozenset(string.ascii_letters + string.digits + "_")
 SKIP_DIRS = frozenset({".git", "target", "graphify-out", ".venv", "node_modules"})
 HEREDOC_RE = re.compile(
@@ -53,8 +52,7 @@ def scan_rs(path: pathlib.Path) -> list[str]:
             end = text.find("\n", i)
             if end == -1:
                 end = n
-            if not ALLOWED_RS.match(text[i:end]):
-                out.append(f"{path}:{line}: forbidden comment")
+            out.append(f"{path}:{line}: forbidden comment")
             i = end
         elif ch == "/" and i + 1 < n and text[i + 1] == "*":
             start_line = line
