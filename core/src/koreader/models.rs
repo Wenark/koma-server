@@ -160,7 +160,10 @@ pub fn resolve(
     })
 }
 
-#[expect(clippy::cast_precision_loss)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "KOReader progress calculations use Kotlin Float precision"
+)]
 #[must_use]
 pub const fn int_to_f32(value: i32) -> f32 {
     value as f32

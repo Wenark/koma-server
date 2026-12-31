@@ -162,7 +162,10 @@ fn truncate_filename(file_name: &str) -> String {
     output
 }
 
-#[expect(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "Kotlin toInt truncates fractional values toward zero"
+)]
 const fn float_to_int(value: f32) -> i32 {
     if value.is_nan() {
         return 0;

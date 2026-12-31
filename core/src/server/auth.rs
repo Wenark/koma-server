@@ -10,7 +10,6 @@ use crate::config::ServerConfig;
 use crate::user::jwt::{AuthMode, session_valid};
 use crate::webui;
 
-#[allow(clippy::struct_excessive_bools)]
 pub struct GateInput<'a> {
     pub method: &'a Method,
     pub path: &'a str,
