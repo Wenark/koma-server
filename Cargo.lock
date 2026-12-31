@@ -3935,7 +3935,6 @@ dependencies = [
  "suwayomi-config",
  "suwayomi-core",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
