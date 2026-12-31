@@ -202,7 +202,7 @@ fn user_settings_encode_matches_kotlin() {
             "duration" => setting("syncInterval"),
             "enum" => setting("opdsChapterSortOrder"),
             "double" => setting("koreaderSyncPercentageTolerance"),
-            _ => unreachable!(),
+            other => panic!("unexpected fixture kind: {other}"),
         };
         assert_eq!(
             settings::encode(setting, &value).unwrap(),
@@ -224,7 +224,7 @@ fn user_settings_decode_matches_kotlin() {
             "enum" => setting("opdsChapterSortOrder"),
             "double" => setting("koreaderSyncPercentageTolerance"),
             "map" => setting("serveConversions"),
-            _ => unreachable!(),
+            other => panic!("unexpected fixture kind: {other}"),
         };
         let value = settings::decode(setting, &encoded[name]).unwrap();
         let rendered = match kind_name {
