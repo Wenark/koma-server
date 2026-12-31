@@ -314,15 +314,10 @@ impl ExtensionMutationRoot {
                     return Err(host_error(Action::Install));
                 };
                 let conn = db_connection(ctx).await?;
-                let pkg_name = install_external(
-                    &conn,
-                    registry,
-                    dir,
-                    &upload.filename,
-                    upload.content.as_ref(),
-                )
-                .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                let pkg_name =
+                    install_external(&conn, registry, dir, &upload.filename, upload.content)
+                        .await
+                        .map_err(Error::from)?;
                 let extension = load_extensions_by_pkg_names(&conn, &[pkg_name])
                     .await?
                     .into_iter()

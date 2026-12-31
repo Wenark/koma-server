@@ -15,8 +15,11 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     persist_atomic(temp, target)
 }
 
-pub async fn write_atomic_async(target: PathBuf, bytes: Vec<u8>) -> io::Result<()> {
-    tokio::task::spawn_blocking(move || write_atomic(&target, &bytes))
+pub async fn write_atomic_async(
+    target: PathBuf,
+    bytes: impl AsRef<[u8]> + Send + 'static,
+) -> io::Result<()> {
+    tokio::task::spawn_blocking(move || write_atomic(&target, bytes.as_ref()))
         .await
         .map_err(io::Error::other)?
 }

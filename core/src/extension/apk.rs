@@ -360,6 +360,73 @@ pub async fn unload_and_remove_files(
     unload_and_remove_files_keeping(conn, registry, dir, pkg_name, &HashSet::new()).await
 }
 
+pub(crate) struct InstalledApkInfo {
+    pub(crate) apk_name: String,
+    pub(crate) jar_path: PathBuf,
+}
+
+pub(crate) async fn installed_apk_info(
+    conn: &Connection,
+    dir: &Path,
+    pkg_name: &str,
+) -> Result<Option<InstalledApkInfo>, Error> {
+    let Some((Some(apk_name), class_name, _)) = extension_apk_state(conn, pkg_name).await? else {
+        return Ok(None);
+    };
+    let Some(jar) = jar_path(dir, &apk_name) else {
+        return Ok(None);
+    };
+    let jar_check = jar.clone();
+    let has_jar = tokio::task::spawn_blocking(move || jar_check.is_file())
+        .await
+        .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))?;
+    if class_name.is_empty() && !has_jar {
+        return Ok(None);
+    }
+    Ok(Some(InstalledApkInfo {
+        apk_name,
+        jar_path: jar,
+    }))
+}
+
+pub(crate) async fn finalize_apk_removal<S: std::hash::BuildHasher>(
+    registry: &SourceRegistry,
+    dir: &Path,
+    info: &InstalledApkInfo,
+    old_source_ids: &[i64],
+    keep_source_ids: &HashSet<i64, S>,
+) {
+    let unload_ids: Vec<i64> = old_source_ids
+        .iter()
+        .copied()
+        .filter(|id| !keep_source_ids.contains(id))
+        .collect();
+    if let Some(client) = registry.host_client()
+        && let Err(error) = client
+            .unload_extension(info.jar_path.to_string_lossy().into_owned(), unload_ids)
+            .await
+    {
+        eprintln!(
+            "Warning: failed to unload replaced extension {}: {error}",
+            info.apk_name
+        );
+    }
+    for &id in old_source_ids {
+        if !keep_source_ids.contains(&id) {
+            registry.unregister(id);
+        }
+    }
+    let dir = dir.to_path_buf();
+    let name = info.apk_name.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || {
+        remove_apk_artifacts(&dir, &name);
+    })
+    .await
+    {
+        eprintln!("Warning: failed to remove old extension artifacts: {error}");
+    }
+}
+
 pub(crate) async fn unload_and_remove_files_keeping<S: std::hash::BuildHasher>(
     conn: &Connection,
     registry: &SourceRegistry,
@@ -367,22 +434,13 @@ pub(crate) async fn unload_and_remove_files_keeping<S: std::hash::BuildHasher>(
     pkg_name: &str,
     keep_source_ids: &HashSet<i64, S>,
 ) -> Result<(), Error> {
-    let Some((apk_name, class_name, _)) = extension_apk_state(conn, pkg_name).await? else {
+    let Some(info) = installed_apk_info(conn, dir, pkg_name).await? else {
         return Ok(());
     };
-    let has_jar = apk_name
-        .as_deref()
-        .and_then(|name| jar_path(dir, name))
-        .is_some_and(|path| path.is_file());
-    if class_name.is_empty() && !has_jar {
-        return Ok(());
-    }
     let ids = source_ids_for_pkg(conn, pkg_name).await?;
-    if let (Some(client), Some(name)) = (registry.host_client(), apk_name.as_deref())
-        && let Some(jar) = jar_path(dir, name)
-    {
+    if let Some(client) = registry.host_client() {
         client
-            .unload_extension(jar.to_string_lossy().into_owned(), ids.clone())
+            .unload_extension(info.jar_path.to_string_lossy().into_owned(), ids.clone())
             .await?;
     }
     for id in ids {
@@ -390,14 +448,12 @@ pub(crate) async fn unload_and_remove_files_keeping<S: std::hash::BuildHasher>(
             registry.unregister(id);
         }
     }
-    if let Some(name) = apk_name.as_deref() {
-        let dir = dir.to_path_buf();
-        let name = name.to_owned();
-        let _ = tokio::task::spawn_blocking(move || {
-            remove_apk_artifacts(&dir, &name);
-        })
-        .await;
-    }
+    let dir = dir.to_path_buf();
+    let name = info.apk_name;
+    let _ = tokio::task::spawn_blocking(move || {
+        remove_apk_artifacts(&dir, &name);
+    })
+    .await;
     Ok(())
 }
 
@@ -449,6 +505,177 @@ async fn create_staging_dir(ext_dir: &Path) -> Result<tempfile::TempDir, Error> 
     .map_err(Error::from)
 }
 
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+const BACKUP_APK: u8 = 1 << 0;
+const BACKUP_JAR: u8 = 1 << 1;
+const BACKUP_CACHE: u8 = 1 << 2;
+const BACKUP_ASSETS: u8 = 1 << 3;
+
+struct ApkArtifactBackup {
+    backup_dir: tempfile::TempDir,
+    dir: PathBuf,
+    apk_name: String,
+    saved_mask: u8,
+}
+
+impl ApkArtifactBackup {
+    async fn create(dir: &Path, apk_name: String) -> Result<Self, Error> {
+        let backup_dir = create_staging_dir(dir).await?;
+        let dir_owned = dir.to_path_buf();
+        let backup_path = backup_dir.path().to_path_buf();
+        let name_owned = apk_name.clone();
+        let saved_mask = tokio::task::spawn_blocking(move || {
+            let mut mask = 0_u8;
+            if valid_filename(&name_owned) {
+                let apk = dir_owned.join(&name_owned);
+                if apk.is_file() {
+                    std::fs::copy(&apk, backup_path.join("pkg.apk"))?;
+                    mask |= BACKUP_APK;
+                }
+            }
+            if let Some(jar) = jar_path(&dir_owned, &name_owned) {
+                if jar.is_file() {
+                    std::fs::copy(&jar, backup_path.join("pkg.jar"))?;
+                    mask |= BACKUP_JAR;
+                }
+                if let Some(cache) = sources_cache_path(&jar)
+                    && cache.is_file()
+                {
+                    std::fs::copy(&cache, backup_path.join("pkg.sources.json"))?;
+                    mask |= BACKUP_CACHE;
+                }
+            }
+            if let Some(assets) = assets_dir(&dir_owned, &name_owned)
+                && assets.is_dir()
+            {
+                copy_dir_recursive(&assets, &backup_path.join("assets"))?;
+                mask |= BACKUP_ASSETS;
+            }
+            Ok::<_, std::io::Error>(mask)
+        })
+        .await
+        .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))??;
+        Ok(Self {
+            backup_dir,
+            dir: dir.to_path_buf(),
+            apk_name,
+            saved_mask,
+        })
+    }
+
+    async fn restore(self) {
+        let _ = tokio::task::spawn_blocking(move || {
+            let backup_path = self.backup_dir.path();
+            remove_apk_artifacts(&self.dir, &self.apk_name);
+            if self.saved_mask & BACKUP_APK != 0 && valid_filename(&self.apk_name) {
+                let _ = std::fs::copy(backup_path.join("pkg.apk"), self.dir.join(&self.apk_name));
+            }
+            if let Some(jar) = jar_path(&self.dir, &self.apk_name) {
+                if self.saved_mask & BACKUP_JAR != 0 {
+                    let _ = std::fs::copy(backup_path.join("pkg.jar"), &jar);
+                }
+                if self.saved_mask & BACKUP_CACHE != 0
+                    && let Some(cache) = sources_cache_path(&jar)
+                {
+                    let _ = std::fs::copy(backup_path.join("pkg.sources.json"), cache);
+                }
+            }
+            if self.saved_mask & BACKUP_ASSETS != 0
+                && let Some(assets) = assets_dir(&self.dir, &self.apk_name)
+            {
+                let _ = copy_dir_recursive(&backup_path.join("assets"), &assets);
+            }
+            drop(self.backup_dir);
+        })
+        .await;
+    }
+
+    async fn discard(self) {
+        let _ = tokio::task::spawn_blocking(move || drop(self.backup_dir)).await;
+    }
+}
+
+struct ExistingApk {
+    info: Option<InstalledApkInfo>,
+    classes: Vec<String>,
+    source_ids: Vec<i64>,
+}
+
+async fn snapshot_existing_apk(
+    conn: &Connection,
+    dir: &Path,
+    pkg_name: &str,
+) -> Result<ExistingApk, Error> {
+    let info = installed_apk_info(conn, dir, pkg_name).await?;
+    let classes =
+        extension_apk_state(conn, pkg_name)
+            .await?
+            .map_or_default(|(_, class_name, _)| {
+                class_name
+                    .split(';')
+                    .filter(|class| !class.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            });
+    let source_ids = source_ids_for_pkg(conn, pkg_name).await?;
+    Ok(ExistingApk {
+        info,
+        classes,
+        source_ids,
+    })
+}
+
+async fn rollback_apk_install(
+    client: &HostClient,
+    prepared_jar: Option<&str>,
+    loaded_ids: Vec<i64>,
+    backup: ApkArtifactBackup,
+    existing: Option<&ExistingApk>,
+) {
+    if let Some(jar_path) = prepared_jar
+        && !loaded_ids.is_empty()
+    {
+        let _ = client
+            .unload_extension(jar_path.to_owned(), loaded_ids)
+            .await;
+    }
+    backup.restore().await;
+    if let Some(existing) = existing
+        && let Some(info) = &existing.info
+        && prepared_jar.is_some_and(|jar| Path::new(jar) == info.jar_path)
+        && !existing.classes.is_empty()
+    {
+        let _ = load_classes(client, &info.jar_path.to_string_lossy(), &existing.classes).await;
+    }
+}
+
+fn target_apk_name_from_path(pkg_path: &Path, pkg_name: &str) -> String {
+    pkg_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(|stem| format!("{stem}.apk"))
+        .or_else(|| {
+            pkg_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| format!("{pkg_name}.apk"))
+}
+
 pub async fn install_from_store(
     conn: &Connection,
     registry: &SourceRegistry,
@@ -464,7 +691,7 @@ pub async fn install_from_store(
     let staging = create_staging_dir(dir).await?;
     let pkg_path = staging.path().join(&filename);
     write_atomic_async(pkg_path.clone(), bytes).await?;
-    install_package_file(conn, registry, dir, &pkg_path, kind, false).await
+    install_package_file(conn, registry, dir, &pkg_path, kind, false, false).await
 }
 
 pub async fn update(
@@ -477,8 +704,12 @@ pub async fn update(
     kind: PackageKind,
 ) -> Result<String, Error> {
     let _ = host_client(registry, "update")?;
-    uninstall(conn, registry, dir, pkg_name).await?;
-    install_from_store(conn, registry, dir, pkg_name, url, apk_name, kind).await
+    let filename = package_filename_from_url(url, apk_name, pkg_name, kind)?;
+    let bytes = get_bytes(url).await?;
+    let staging = create_staging_dir(dir).await?;
+    let pkg_path = staging.path().join(&filename);
+    write_atomic_async(pkg_path.clone(), bytes).await?;
+    install_package_file(conn, registry, dir, &pkg_path, kind, true, false).await
 }
 
 pub async fn install_external(
@@ -486,7 +717,7 @@ pub async fn install_external(
     registry: &SourceRegistry,
     dir: &Path,
     filename: &str,
-    bytes: &[u8],
+    bytes: impl AsRef<[u8]> + Send + 'static,
 ) -> Result<String, Error> {
     let _ = host_client(registry, "installation")?;
     let Some(kind) = PackageKind::from_filename(filename).filter(|_| valid_filename(filename))
@@ -497,8 +728,8 @@ pub async fn install_external(
     };
     let staging = create_staging_dir(dir).await?;
     let pkg_path = staging.path().join(filename);
-    write_atomic_async(pkg_path.clone(), bytes.to_vec()).await?;
-    install_package_file(conn, registry, dir, &pkg_path, kind, true).await
+    write_atomic_async(pkg_path.clone(), bytes).await?;
+    install_package_file(conn, registry, dir, &pkg_path, kind, true, true).await
 }
 
 async fn install_package_file(
@@ -507,7 +738,8 @@ async fn install_package_file(
     dir: &Path,
     pkg_path: &Path,
     kind: PackageKind,
-    unload_existing: bool,
+    replace_existing: bool,
+    acquire_lock: bool,
 ) -> Result<String, Error> {
     let client = host_client(registry, "installation")?;
     let pkg_path_str = pkg_path.to_string_lossy().into_owned();
@@ -516,66 +748,151 @@ async fn install_package_file(
         .call(inspect_method, json!({ inspect_key: pkg_path_str }))
         .await?;
     let validated = validate_apk(inspected)?;
-    if unload_existing {
-        unload_and_remove_files(conn, registry, dir, &validated.pkg_name).await?;
-    }
+    let _guard = if acquire_lock {
+        Some(
+            crate::extension::install::package_lock(&validated.pkg_name)
+                .lock()
+                .await,
+        )
+    } else {
+        None
+    };
+    let existing = if replace_existing {
+        Some(snapshot_existing_apk(conn, dir, &validated.pkg_name).await?)
+    } else {
+        None
+    };
+    let backup = ApkArtifactBackup::create(
+        dir,
+        target_apk_name_from_path(pkg_path, &validated.pkg_name),
+    )
+    .await?;
     let (prepare_method, prepare_key) = kind.prepare_rpc();
-    let prepared: PreparedJar = client
+    let prepared: PreparedJar = match client
         .call(prepare_method, json!({ prepare_key: pkg_path_str }))
-        .await?;
-    let sources = load_classes(client, &prepared.jar_path, &validated.classes).await?;
-    let persisted_apk_name = Path::new(&prepared.jar_path)
+        .await
+    {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            backup.restore().await;
+            return Err(error.into());
+        }
+    };
+    let sources = match load_classes(client, &prepared.jar_path, &validated.classes).await {
+        Ok(sources) => sources,
+        Err(error) => {
+            rollback_apk_install(
+                client,
+                Some(&prepared.jar_path),
+                Vec::new(),
+                backup,
+                existing.as_ref(),
+            )
+            .await;
+            return Err(error);
+        }
+    };
+    let record = build_persisted_apk(&prepared.jar_path, pkg_path, validated, &sources);
+    let pkg_name = record.pkg_name.clone();
+    let jar = Path::new(&prepared.jar_path);
+    if let Err(error) = write_sources_cache(jar, &sources).await {
+        let ids: Vec<i64> = sources.iter().map(|source| source.id).collect();
+        rollback_apk_install(
+            client,
+            Some(&prepared.jar_path),
+            ids,
+            backup,
+            existing.as_ref(),
+        )
+        .await;
+        return Err(error);
+    }
+    let stale_ids = stale_source_ids(existing.as_ref(), &sources);
+    if let Err(error) = persist_apk_extension(conn, &record, &stale_ids).await {
+        let ids: Vec<i64> = sources.iter().map(|source| source.id).collect();
+        rollback_apk_install(
+            client,
+            Some(&prepared.jar_path),
+            ids,
+            backup,
+            existing.as_ref(),
+        )
+        .await;
+        return Err(error);
+    }
+    commit_installed_apk(registry, client, dir, &prepared.jar_path, sources, existing).await;
+    backup.discard().await;
+    Ok(pkg_name)
+}
+
+fn build_persisted_apk(
+    prepared_jar: &str,
+    pkg_path: &Path,
+    validated: ValidatedApk,
+    sources: &[SourceInfo],
+) -> PersistedApk {
+    let persisted_apk_name = Path::new(prepared_jar)
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .map(|stem| format!("{stem}.apk"))
-        .or_else(|| {
-            pkg_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| format!("{}.apk", validated.pkg_name));
-    let lang = extension_lang(&sources);
-    let pkg_name = validated.pkg_name.clone();
-    let record = PersistedApk {
+        .map_or_else(
+            || target_apk_name_from_path(pkg_path, &validated.pkg_name),
+            |stem| format!("{stem}.apk"),
+        );
+    PersistedApk {
         apk_name: persisted_apk_name,
         name: validated.name,
         pkg_name: validated.pkg_name,
         version_name: validated.version_name,
         version_code: validated.version_code,
-        lang,
+        lang: extension_lang(sources),
         class_name: validated.classes.join(";"),
         extension_lib: validated.extension_lib,
         content_warning: validated.content_warning,
-        sources: sources.clone(),
+        sources: sources.to_vec(),
+    }
+}
+
+fn stale_source_ids(existing: Option<&ExistingApk>, sources: &[SourceInfo]) -> Vec<i64> {
+    let Some(existing) = existing else {
+        return Vec::new();
     };
-    let jar = Path::new(&prepared.jar_path);
-    if let Err(error) = write_sources_cache(jar, &sources).await {
-        let ids: Vec<i64> = sources.iter().map(|source| source.id).collect();
-        let _ = client
-            .unload_extension(prepared.jar_path.clone(), ids)
-            .await;
-        remove_file_if_exists(jar);
-        return Err(error);
-    }
-    if let Err(error) = persist_apk_extension(conn, &record).await {
-        let ids: Vec<i64> = sources.iter().map(|source| source.id).collect();
-        let _ = client
-            .unload_extension(prepared.jar_path.clone(), ids)
-            .await;
-        remove_file_if_exists(jar);
-        if let Some(cache) = sources_cache_path(jar) {
-            remove_file_if_exists(&cache);
-        }
-        return Err(error);
-    }
+    let new_ids: HashSet<i64> = sources.iter().map(|source| source.id).collect();
+    existing
+        .source_ids
+        .iter()
+        .copied()
+        .filter(|id| !new_ids.contains(id))
+        .collect()
+}
+
+async fn commit_installed_apk(
+    registry: &SourceRegistry,
+    client: &HostClient,
+    dir: &Path,
+    prepared_jar: &str,
+    sources: Vec<SourceInfo>,
+    existing: Option<ExistingApk>,
+) {
+    let new_ids: HashSet<i64> = sources.iter().map(|source| source.id).collect();
     for info in sources {
         registry.register(
             info.id,
             Arc::new(HostSource::Jvm(JvmSource::new(client.clone(), info))),
         );
     }
-    Ok(pkg_name)
+    let Some(existing) = existing else {
+        return;
+    };
+    for &id in &existing.source_ids {
+        if !new_ids.contains(&id) {
+            registry.unregister(id);
+        }
+    }
+    if let Some(info) = existing.info
+        && info.jar_path != Path::new(prepared_jar)
+    {
+        finalize_apk_removal(registry, dir, &info, &existing.source_ids, &new_ids).await;
+    }
 }
 
 async fn load_classes(
@@ -593,7 +910,6 @@ async fn load_classes(
             Err(error) => {
                 let ids: Vec<i64> = loaded.iter().map(|source| source.id).collect();
                 let _ = client.unload_extension(jar_path.to_owned(), ids).await;
-                remove_file_if_exists(Path::new(jar_path));
                 return Err(error.into());
             }
         }
@@ -601,7 +917,11 @@ async fn load_classes(
     Ok(loaded)
 }
 
-async fn persist_apk_extension(conn: &Connection, record: &PersistedApk) -> Result<(), Error> {
+async fn persist_apk_extension(
+    conn: &Connection,
+    record: &PersistedApk,
+    stale_ids: &[i64],
+) -> Result<(), Error> {
     crate::db::in_scope(conn, async |conn| {
         conn.execute(
             "INSERT INTO extension (apk_name, name, pkg_name, version_name, version_code, lang, is_installed, has_update, is_obsolete, class_name, extension_lib, content_warning) \
@@ -641,6 +961,13 @@ async fn persist_apk_extension(conn: &Connection, record: &PersistedApk) -> Resu
                     record.content_warning,
                     record.pkg_name.as_str(),
                 ),
+            )
+            .await?;
+        }
+        for &stale_id in stale_ids {
+            conn.execute(
+                "DELETE FROM source WHERE id = ?1 AND extension = (SELECT id FROM extension WHERE pkg_name = ?2)",
+                (stale_id, record.pkg_name.as_str()),
             )
             .await?;
         }
@@ -1334,6 +1661,223 @@ mod tests {
         uninstall(&conn, &registry, &dir, &pkg).await.unwrap();
         assert!(!dir.join("tachiyomi-en.demo-v1.4.2.jar").exists());
         assert_uninstalled_demo_rows(&conn, &pkg).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[tokio::test]
+    async fn update_preserves_installed_extension_when_download_fails() {
+        let (root, dir) = temp_ext_root("apk-update-download-fail");
+        let db = crate::db::open(":memory:").await.unwrap();
+        let conn = db.connection();
+        let base = serve(HashMap::from([(
+            "/jar/tachiyomi-en.demo-v1.4.2.jar".to_owned(),
+            b"v1-jar-bytes".to_vec(),
+        )]))
+        .await;
+        let jar_url = format!("{base}/jar/tachiyomi-en.demo-v1.4.2.jar");
+        let inspect = json!({
+            "pkgName": "eu.kanade.tachiyomi.extension.en.demo",
+            "versionName": "1.4.2",
+            "versionCode": 2,
+            "label": "Tachiyomi: Demo",
+            "reqFeatures": ["tachiyomi.extension"],
+            "metaData": {
+                "tachiyomi.extension.class": ".DemoSource;eu.demo.ExtraSource",
+                "tachiyomi.extension.nsfw": "1"
+            },
+            "signatureHash": Value::Null
+        });
+        let sources = HashMap::from([
+            (
+                "eu.kanade.tachiyomi.extension.en.demo.DemoSource".to_owned(),
+                vec![demo_source(1001, "Demo", "en")],
+            ),
+            (
+                "eu.demo.ExtraSource".to_owned(),
+                vec![demo_source(1002, "Extra", "ja")],
+            ),
+        ]);
+        let (client, _, log) = fake_host_client(dir.clone(), inspect, sources);
+        let registry = SourceRegistry::new();
+        registry.set_extensions_dir(dir.clone());
+        registry.set_host_client(client);
+
+        let pkg = install_from_store(
+            &conn,
+            &registry,
+            &dir,
+            "eu.kanade.tachiyomi.extension.en.demo",
+            &jar_url,
+            Some("tachiyomi-en.demo-v1.4.2.apk"),
+            PackageKind::Jar,
+        )
+        .await
+        .unwrap();
+
+        let missing_url = format!("{base}/jar/tachiyomi-en.demo-v1.4.3.jar");
+        assert!(
+            update(
+                &conn,
+                &registry,
+                &dir,
+                &pkg,
+                &missing_url,
+                Some("tachiyomi-en.demo-v1.4.3.apk"),
+                PackageKind::Jar,
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            std::fs::read(dir.join("tachiyomi-en.demo-v1.4.2.jar")).unwrap(),
+            b"v1-jar-bytes"
+        );
+        assert!(registry.get(1001).is_some());
+        assert!(registry.get(1002).is_some());
+        assert_installed_demo_rows(&conn, &pkg).await;
+        assert!(
+            !log.lock()
+                .unwrap()
+                .iter()
+                .any(|(method, _)| method == "ext.unload")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn failing_load_host_client(ext_dir: PathBuf) -> HostClient {
+        let spawn: suwayomi_source_host::SpawnFn = Arc::new(move || {
+            let (client_stdin, host_stdin) = tokio::io::duplex(65_536);
+            let (host_stdout, client_stdout) = tokio::io::duplex(65_536);
+            let ext_dir = ext_dir.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+                let mut lines = BufReader::new(host_stdin).lines();
+                let mut out = host_stdout;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let reply = match req["method"].as_str().unwrap() {
+                        "jar.inspect" => json!({
+                            "jsonrpc": "2.0",
+                            "id": req["id"],
+                            "result": {
+                                "pkgName": "eu.test.ext",
+                                "versionName": "1.4.6",
+                                "versionCode": 6,
+                                "label": "Ext",
+                                "reqFeatures": ["tachiyomi.extension"],
+                                "metaData": { "tachiyomi.extension.class": ".Source" },
+                                "signatureHash": Value::Null
+                            }
+                        }),
+                        "jar.prepare" => {
+                            let src = PathBuf::from(req["params"]["jarPath"].as_str().unwrap());
+                            let stem = src.file_stem().unwrap().to_str().unwrap();
+                            let dest = ext_dir.join(format!("{stem}.jar"));
+                            std::fs::copy(&src, &dest).unwrap();
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": req["id"],
+                                "result": {
+                                    "jarPath": dest.to_string_lossy(),
+                                    "assetsDir": ext_dir.join(format!("{stem}_assets")).to_string_lossy(),
+                                    "iconPath": Value::Null
+                                }
+                            })
+                        }
+                        "ext.load" => json!({
+                            "jsonrpc": "2.0",
+                            "id": req["id"],
+                            "error": { "code": -32000, "message": "class load failed" }
+                        }),
+                        _ => json!({
+                            "jsonrpc": "2.0",
+                            "id": req["id"],
+                            "result": Value::Null
+                        }),
+                    };
+                    let mut line = serde_json::to_string(&reply).unwrap();
+                    line.push('\n');
+                    if out.write_all(line.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    let _ = out.flush().await;
+                }
+            });
+            Box::pin(async move {
+                Ok(suwayomi_source_host::HostIo {
+                    stdin: Box::new(client_stdin),
+                    stdout: Box::new(client_stdout),
+                    child: None,
+                })
+            })
+        });
+        HostClient::from_spawner(spawn)
+    }
+
+    #[tokio::test]
+    async fn external_replace_preserves_installed_extension_when_load_fails() {
+        let (root, dir) = temp_ext_root("apk-replace-load-fail");
+        let db = crate::db::open(":memory:").await.unwrap();
+        let conn = db.connection();
+        let inspect = json!({
+            "pkgName": "eu.test.ext",
+            "versionName": "1.4.5",
+            "versionCode": 5,
+            "label": "Ext",
+            "reqFeatures": ["tachiyomi.extension"],
+            "metaData": { "tachiyomi.extension.class": ".Source" },
+            "signatureHash": Value::Null
+        });
+        let sources = HashMap::from([(
+            "eu.test.ext.Source".to_owned(),
+            vec![demo_source(9001, "Ext", "en")],
+        )]);
+        let (client, _, _) = fake_host_client(dir.clone(), inspect, sources);
+        let registry = SourceRegistry::new();
+        registry.set_extensions_dir(dir.clone());
+        registry.set_host_client(client);
+
+        let pkg = install_external(
+            &conn,
+            &registry,
+            &dir,
+            "ext-v1.4.5.jar",
+            b"good-jar-bytes".to_vec(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pkg, "eu.test.ext");
+
+        let failing_registry = SourceRegistry::new();
+        failing_registry.set_extensions_dir(dir.clone());
+        failing_registry.register(9001, registry.get(9001).unwrap());
+        failing_registry.set_host_client(failing_load_host_client(dir.clone()));
+
+        assert!(
+            install_external(
+                &conn,
+                &failing_registry,
+                &dir,
+                "ext-v1.4.5.jar",
+                b"broken-replacement".to_vec(),
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            std::fs::read(dir.join("ext-v1.4.5.jar")).unwrap(),
+            b"good-jar-bytes"
+        );
+        assert!(failing_registry.get(9001).is_some());
+        let mut rows = conn
+            .query(
+                "SELECT version_code, is_installed FROM extension WHERE pkg_name = ?1",
+                [pkg.as_str()],
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), 5);
+        assert_eq!(row.get::<i64>(1).unwrap(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
