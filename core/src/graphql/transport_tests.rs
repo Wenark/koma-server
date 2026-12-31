@@ -902,3 +902,25 @@ async fn http_get_checks_only_the_selected_operation() {
         "done"
     );
 }
+
+#[tokio::test]
+async fn http_truncated_multipart_returns_400_and_cleans_up() {
+    let (addr, _, storage) = spawn_test_server(default_config()).await;
+    let client = reqwest::Client::new();
+    let boundary = "----KomaTruncated";
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"operations\"\r\n\r\n{{\"query\":\"mutation($file: Upload!) {{ uploadTest(file: $file) }}\",\"variables\":{{\"file\":null}}}}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"map\"\r\n\r\n{{\"0\":[\"variables.file\"]}}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"0\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\npartial-body-without-closing-boundary"
+    );
+    let resp = client
+        .post(format!("http://{addr}/api/graphql"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    assert_eq!(std::fs::read_dir(storage.folder()).unwrap().count(), 0);
+}

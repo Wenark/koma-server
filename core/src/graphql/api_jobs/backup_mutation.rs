@@ -169,8 +169,9 @@ impl BackupMutation {
         .map_err(|err| Error::new(err.to_string()))?;
         let filename = Backup::filename("");
         let token = storage
-            .save_file(&filename, &bytes)
-            .map_err(|err| Error::new(err.to_string()))?;
+            .save_file_async(&filename, bytes)
+            .await
+            .map_err(Error::from)?;
 
         Ok(CreateBackupPayload {
             client_mutation_id: input.and_then(|inp| inp.client_mutation_id),

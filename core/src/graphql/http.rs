@@ -50,6 +50,7 @@ const SUBSCRIPTION_OVER_HTTP: &str = "Subscriptions are not supported on this tr
 const EMPTY_DATA: &str = r#"{"data":{}}"#;
 const MAX_JSON_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MULTIPART_BODY_BYTES: usize = 512 * 1024 * 1024;
+const MAX_CONCURRENT_MULTIPART_UPLOADS: usize = 4;
 const MAX_STORED_FILES: usize = 128;
 
 #[derive(Clone, Debug)]
@@ -77,6 +78,7 @@ impl Drop for TempFolder {
 pub struct TemporaryFileStorage {
     folder: Arc<TempFolder>,
     files: Arc<RwLock<HashMap<String, StoredFile>>>,
+    upload_permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl TemporaryFileStorage {
@@ -89,11 +91,23 @@ impl TemporaryFileStorage {
                 owned: true,
             }),
             files: Arc::new(RwLock::new(HashMap::new())),
+            upload_permits: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_MULTIPART_UPLOADS,
+            )),
         })
     }
 
     pub fn save_file(&self, filename: &str, content: &[u8]) -> std::io::Result<String> {
         self.save_file_with_ttl(filename, content, Duration::from_hours(24))
+    }
+
+    pub async fn save_file_async(
+        &self,
+        filename: &str,
+        content: Vec<u8>,
+    ) -> std::io::Result<String> {
+        self.save_file_with_ttl_async(filename, content, Duration::from_hours(24))
+            .await
     }
 
     pub fn save_file_with_ttl(
@@ -103,6 +117,26 @@ impl TemporaryFileStorage {
         ttl: Duration,
     ) -> std::io::Result<String> {
         self.sweep_expired();
+        let (token, file) = self.prepare_slot(filename)?;
+        std::fs::write(&file, content)?;
+        self.register_file(token.clone(), file, filename, ttl);
+        Ok(token)
+    }
+
+    pub async fn save_file_with_ttl_async(
+        &self,
+        filename: &str,
+        content: Vec<u8>,
+        ttl: Duration,
+    ) -> std::io::Result<String> {
+        self.sweep_expired();
+        let (token, file) = self.prepare_slot(filename)?;
+        tokio::fs::write(&file, &content).await?;
+        self.register_file(token.clone(), file, filename, ttl);
+        Ok(token)
+    }
+
+    fn prepare_slot(&self, filename: &str) -> std::io::Result<(String, PathBuf)> {
         let token = generate_token(filename)?;
         let file = self.folder.path.join(&token);
         if !file.starts_with(&self.folder.path) {
@@ -111,7 +145,10 @@ impl TemporaryFileStorage {
                 format!("File {token} is not in temp folder"),
             ));
         }
-        std::fs::write(&file, content)?;
+        Ok((token, file))
+    }
+
+    fn register_file(&self, token: String, file: PathBuf, filename: &str, ttl: Duration) {
         let stored = StoredFile {
             path: file,
             filename: filename.to_owned(),
@@ -131,10 +168,9 @@ impl TemporaryFileStorage {
                     evicted.push(removed.path);
                 }
             }
-            guard.insert(token.clone(), stored);
+            guard.insert(token, stored);
         }
         remove_paths(evicted);
-        Ok(token)
     }
 
     fn sweep_expired(&self) {
@@ -153,13 +189,15 @@ impl TemporaryFileStorage {
         remove_paths(expired);
     }
 
-    #[must_use]
-    pub fn retrieve_file(&self, token: &str) -> Option<StoredFile> {
+    fn retrieve_file_entry(&self, token: &str) -> Option<StoredFile> {
         self.sweep_expired();
         let stored = self.files.read().ok()?.get(token)?.clone();
-        if stored.expires_at <= Instant::now() {
-            return None;
-        }
+        (stored.expires_at > Instant::now()).then_some(stored)
+    }
+
+    #[must_use]
+    pub fn retrieve_file(&self, token: &str) -> Option<StoredFile> {
+        let stored = self.retrieve_file_entry(token)?;
         stored.path.exists().then_some(stored)
     }
 
@@ -235,6 +273,22 @@ struct GraphQLGetQuery {
 
 struct TempFileGuard {
     paths: Vec<PathBuf>,
+    _upload_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl TempFileGuard {
+    fn empty() -> Self {
+        Self {
+            paths: Vec::new(),
+            _upload_permit: None,
+        }
+    }
+
+    async fn cleanup(mut self) {
+        for path in std::mem::take(&mut self.paths) {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
 }
 
 impl Drop for TempFileGuard {
@@ -257,6 +311,9 @@ pub fn graphql_router(
             owned: false,
         }),
         files: Arc::new(RwLock::new(HashMap::new())),
+        upload_permits: Arc::new(tokio::sync::Semaphore::new(
+            MAX_CONCURRENT_MULTIPART_UPLOADS,
+        )),
     });
     graphql_router_for_schema(schema, db, config, jwt_secret, file_storage, None, None)
 }
@@ -424,7 +481,7 @@ where
     let user = request_user(resolved.as_ref(), &state, &headers, query.token.as_deref()).await;
     let uploads = UploadStore::new();
 
-    let (batch_request, _guard) = if is_multipart {
+    let (batch_request, file_guard) = if is_multipart {
         match parse_multipart_request(request, &uploads, &state.file_storage).await {
             Ok(parsed) => parsed,
             Err(status) => {
@@ -433,12 +490,12 @@ where
         }
     } else if is_form {
         match parse_form_request(request).await {
-            Ok(parsed) => (parsed, TempFileGuard { paths: Vec::new() }),
+            Ok(parsed) => (parsed, TempFileGuard::empty()),
             Err(response) => return response,
         }
     } else {
         match parse_json_request(request).await {
-            Ok(parsed) => (parsed, TempFileGuard { paths: Vec::new() }),
+            Ok(parsed) => (parsed, TempFileGuard::empty()),
             Err(response) => return response,
         }
     };
@@ -469,6 +526,7 @@ where
     } else {
         BatchResponse::Single(async_graphql::Response::from_errors(errors))
     };
+    file_guard.cleanup().await;
     if subscription_over_http(&response) {
         return (
             StatusCode::OK,
@@ -491,7 +549,7 @@ async fn handle_retrieve_file<Q, M, S>(
     State(state): State<GraphQLState<Q, M, S>>,
     Path(file): Path<String>,
 ) -> Response {
-    let Some(stored) = state.file_storage.retrieve_file(&file) else {
+    let Some(stored) = state.file_storage.retrieve_file_entry(&file) else {
         return server_error();
     };
     let Ok(bytes) = tokio::fs::read(&stored.path).await else {
@@ -604,6 +662,93 @@ struct UploadedPart {
     data: Bytes,
 }
 
+struct ParsedMultipart {
+    operations: Option<String>,
+    map_raw: Option<String>,
+    parts: HashMap<String, UploadedPart>,
+}
+
+async fn spool_upload_field(
+    mut field: axum::extract::multipart::Field<'_>,
+    name: &str,
+    file_storage: &TemporaryFileStorage,
+    guard: &mut TempFileGuard,
+    total_bytes: &mut usize,
+) -> Result<UploadedPart, StatusCode> {
+    let filename = field
+        .file_name()
+        .map_or_else(|| name.to_owned(), str::to_owned);
+    let content_type = field.content_type().map(str::to_owned);
+    let temp_path = file_storage
+        .folder()
+        .join(format!("upload-{}", Uuid::new_v4()));
+    let mut file = tokio::fs::File::create(&temp_path)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    guard.paths.push(temp_path.clone());
+    let mut data = Vec::new();
+    while let Some(chunk) = field.chunk().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+        *total_bytes = total_bytes.saturating_add(chunk.len());
+        if *total_bytes > MAX_MULTIPART_BODY_BYTES {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        data.extend_from_slice(&chunk);
+    }
+    file.flush()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(UploadedPart {
+        filename,
+        content_type,
+        path: temp_path,
+        data: Bytes::from(data),
+    })
+}
+
+async fn read_multipart_parts(
+    mut multipart: Multipart,
+    file_storage: &TemporaryFileStorage,
+    guard: &mut TempFileGuard,
+) -> Result<ParsedMultipart, StatusCode> {
+    let mut parsed = ParsedMultipart {
+        operations: None,
+        map_raw: None,
+        parts: HashMap::new(),
+    };
+    let mut total_bytes: usize = 0;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+    {
+        let Some(name) = field.name().map(str::to_owned) else {
+            continue;
+        };
+        if name == "operations" || name == "map" {
+            let text = field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            total_bytes = total_bytes.saturating_add(text.len());
+            if total_bytes > MAX_MULTIPART_BODY_BYTES {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            if name == "operations" {
+                parsed.operations = Some(text);
+            } else {
+                parsed.map_raw = Some(text);
+            }
+        } else {
+            let part =
+                spool_upload_field(field, &name, file_storage, guard, &mut total_bytes).await?;
+            parsed.parts.insert(name, part);
+        }
+    }
+
+    Ok(parsed)
+}
+
 async fn parse_multipart_request(
     request: axum::extract::Request,
     uploads: &UploadStore,
@@ -612,82 +757,44 @@ async fn parse_multipart_request(
     if content_length_exceeds(request.headers(), MAX_MULTIPART_BODY_BYTES) {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    let mut multipart = Multipart::from_request(request, &())
+    let upload_permit = Arc::clone(&file_storage.upload_permits)
+        .acquire_owned()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let multipart = Multipart::from_request(request, &())
         .await
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-
-    let mut operations: Option<String> = None;
-    let mut map_raw: Option<String> = None;
-    let mut parts: HashMap<String, UploadedPart> = HashMap::new();
-    let mut guard = TempFileGuard { paths: Vec::new() };
-    let mut total_bytes: usize = 0;
-
-    while let Ok(Some(mut field)) = multipart.next_field().await {
-        let Some(name) = field.name().map(str::to_owned) else {
-            continue;
-        };
-        if name == "operations" {
-            let text = field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?;
-            total_bytes = total_bytes.saturating_add(text.len());
-            if total_bytes > MAX_MULTIPART_BODY_BYTES {
-                return Err(StatusCode::PAYLOAD_TOO_LARGE);
-            }
-            operations = Some(text);
-        } else if name == "map" {
-            let text = field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?;
-            total_bytes = total_bytes.saturating_add(text.len());
-            if total_bytes > MAX_MULTIPART_BODY_BYTES {
-                return Err(StatusCode::PAYLOAD_TOO_LARGE);
-            }
-            map_raw = Some(text);
-        } else {
-            let filename = field
-                .file_name()
-                .map_or_else(|| name.clone(), str::to_owned);
-            let content_type = field.content_type().map(str::to_owned);
-            let temp_path = file_storage
-                .folder()
-                .join(format!("upload-{}", Uuid::new_v4()));
-            let mut file = tokio::fs::File::create(&temp_path)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            guard.paths.push(temp_path.clone());
-            let mut data = Vec::new();
-            while let Some(chunk) = field.chunk().await.map_err(|_| StatusCode::BAD_REQUEST)? {
-                total_bytes = total_bytes.saturating_add(chunk.len());
-                if total_bytes > MAX_MULTIPART_BODY_BYTES {
-                    return Err(StatusCode::PAYLOAD_TOO_LARGE);
-                }
-                file.write_all(&chunk)
-                    .await
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                data.extend_from_slice(&chunk);
-            }
-            file.flush()
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            parts.insert(
-                name,
-                UploadedPart {
-                    filename,
-                    content_type,
-                    path: temp_path,
-                    data: Bytes::from(data),
-                },
-            );
+    let mut guard = TempFileGuard {
+        paths: Vec::new(),
+        _upload_permit: Some(upload_permit),
+    };
+    let parsed = match read_multipart_parts(multipart, file_storage, &mut guard).await {
+        Ok(parsed) => parsed,
+        Err(status) => {
+            guard.cleanup().await;
+            return Err(status);
         }
-    }
-
-    let ops_str = operations.ok_or(StatusCode::BAD_REQUEST)?;
-    let mut batch =
-        serde_json::from_str::<BatchRequest>(&ops_str).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let map: HashMap<String, Vec<String>> = match map_raw {
-        Some(raw) => serde_json::from_str(&raw).map_err(|_| StatusCode::BAD_REQUEST)?,
-        None => HashMap::new(),
+    };
+    let Some(ops_str) = parsed.operations else {
+        guard.cleanup().await;
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    let Ok(mut batch) = serde_json::from_str::<BatchRequest>(&ops_str) else {
+        guard.cleanup().await;
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    let map: HashMap<String, Vec<String>> = if let Some(raw) = parsed.map_raw {
+        let Ok(parsed_map) = serde_json::from_str(&raw) else {
+            guard.cleanup().await;
+            return Err(StatusCode::BAD_REQUEST);
+        };
+        parsed_map
+    } else {
+        HashMap::new()
     };
 
     for (key, var_paths) in map {
-        let Some(part) = parts.get(&key) else {
+        let Some(part) = parsed.parts.get(&key) else {
             continue;
         };
         let _ = uploads.insert(key.clone(), part.path.clone());
