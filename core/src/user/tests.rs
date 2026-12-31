@@ -584,6 +584,19 @@ async fn apply_kotlin_rendered_backfill_file() {
 }
 
 #[tokio::test]
+async fn apply_malformed_backfill_errors_and_preserves_file() {
+    let (conn, dir) = fresh("backfill-corrupt").await;
+    let file = dir.join(backfill::USER_SETTINGS_BACKFILL_FILENAME);
+    std::fs::write(&file, "{not valid json").unwrap();
+    assert!(
+        backfill::apply_user_settings_backfill_file(&dir, &conn)
+            .await
+            .is_err()
+    );
+    assert!(file.exists());
+}
+
+#[tokio::test]
 async fn global_meta_modify_and_read() {
     let (conn, _dir) = fresh("meta").await;
     seed_user(&conn, 2, "u2", 0).await;

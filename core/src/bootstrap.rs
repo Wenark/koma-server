@@ -897,11 +897,18 @@ fn migrations(root: &Path) -> Result<(SharedPrefs, u32), BootError> {
     Ok((prefs, version))
 }
 
-fn save_backfill(root: &Path) -> Result<(), BootError> {
-    let values = config::file_values(root).map_err(|error| fail("server.conf", error))?;
-    fs::create_dir_all(root).map_err(|error| fail("data directory", error))?;
-    backfill::save_user_settings_backfill_file(root, &values)
-        .map_err(|error| fail("saving the user settings backfill", error))
+fn save_backfill(root: &Path, prefs: &mut SharedPrefs) -> Result<(), BootError> {
+    let backfill_path = root.join(backfill::USER_SETTINGS_BACKFILL_FILENAME);
+    if !backfill_path.exists() {
+        let values = config::file_values(root).map_err(|error| fail("server.conf", error))?;
+        fs::create_dir_all(root).map_err(|error| fail("data directory", error))?;
+        backfill::save_user_settings_backfill_file(root, &values)
+            .map_err(|error| fail("saving the user settings backfill", error))?;
+    }
+    prefs.set("version", BACKFILL_SAVED.to_string());
+    prefs
+        .save()
+        .map_err(|error| fail("settings/migrations.xml", error))
 }
 
 async fn apply_backfill(
@@ -913,8 +920,9 @@ async fn apply_backfill(
         .await
         .map_err(|error| fail("applying the user settings backfill", error))?;
     prefs.set("version", MIGRATIONS_DONE.to_string());
-    prefs
-        .save()
+    tokio::task::spawn_blocking(move || prefs.save())
+        .await
+        .map_err(|error| fail("settings/migrations.xml", error))?
         .map_err(|error| fail("settings/migrations.xml", error))
 }
 
@@ -956,9 +964,9 @@ pub async fn start(settings: Overrides) -> Result<Running, BootError> {
 
 async fn build_services(settings: Overrides) -> Result<Services, BootError> {
     let root = config::root_dir(&settings);
-    let (migration_prefs, version) = migrations(&root)?;
+    let (mut migration_prefs, version) = migrations(&root)?;
     if version < BACKFILL_SAVED {
-        save_backfill(&root)?;
+        save_backfill(&root, &mut migration_prefs)?;
     }
     let config =
         Arc::new(ServerConfig::open(&root, settings).map_err(|error| fail("server.conf", error))?);
@@ -1124,6 +1132,41 @@ mod tests {
                 .join(backfill::USER_SETTINGS_BACKFILL_FILENAME)
                 .exists()
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_backfill_persists_checkpoint_and_preserves_existing_file() {
+        let root = std::env::temp_dir().join(format!(
+            "suwayomi-boot-backfill-ckpt-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let old = config::REFERENCE.replace(
+            "server.kcefEnabled",
+            "server.opdsItemsPerPage = 77\nserver.kcefEnabled",
+        );
+        fs::write(root.join("server.conf"), old).unwrap();
+
+        let (mut prefs, version) = migrations(&root).unwrap();
+        assert_eq!(version, 0);
+        save_backfill(&root, &mut prefs).unwrap();
+
+        let (_, next_version) = migrations(&root).unwrap();
+        assert_eq!(next_version, BACKFILL_SAVED);
+        let saved =
+            fs::read_to_string(root.join(backfill::USER_SETTINGS_BACKFILL_FILENAME)).unwrap();
+        assert!(saved.contains("77"));
+
+        fs::write(root.join("server.conf"), config::REFERENCE).unwrap();
+        let mut stale_prefs =
+            SharedPrefs::open(root.join("settings").join("migrations.xml")).unwrap();
+        save_backfill(&root, &mut stale_prefs).unwrap();
+        let preserved =
+            fs::read_to_string(root.join(backfill::USER_SETTINGS_BACKFILL_FILENAME)).unwrap();
+        assert_eq!(preserved, saved);
+
         let _ = fs::remove_dir_all(&root);
     }
 
