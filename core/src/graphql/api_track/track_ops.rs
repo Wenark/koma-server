@@ -603,7 +603,13 @@ pub async fn track_chapter(
             continue;
         }
         if !tracker.is_logged_in(user_id) {
-            let _ = upsert_track_record(conn, user_id, &mut track).await;
+            if let Err(error) = upsert_track_record(conn, user_id, &mut track).await {
+                eprintln!(
+                    "Warning: failed to persist track record for tracker {}: {}",
+                    tracker.name(),
+                    error.message
+                );
+            }
             continue;
         }
         logged_in.push((tracker, track));
@@ -614,23 +620,44 @@ pub async fn track_chapter(
     let mut set = tokio::task::JoinSet::new();
     for (tracker, mut track) in logged_in {
         set.spawn(async move {
-            if tracker.refresh(user_id, &mut track).await.is_err() {
+            if let Err(error) = tracker.refresh(user_id, &mut track).await {
+                eprintln!(
+                    "Warning: tracker {} refresh failed for user {user_id}: {error}",
+                    tracker.name()
+                );
                 return None;
             }
             if chapter_number > track.last_chapter_read {
                 let refreshed = track.clone();
                 track.last_chapter_read = chapter_number;
-                if tracker.update(user_id, &mut track, true).await.is_ok() {
-                    return Some(track);
+                match tracker.update(user_id, &mut track, true).await {
+                    Ok(()) => return Some(track),
+                    Err(error) => {
+                        eprintln!(
+                            "Warning: tracker {} progress update failed for user {user_id}: {error}",
+                            tracker.name()
+                        );
+                        return Some(refreshed);
+                    }
                 }
-                return Some(refreshed);
             }
             Some(track)
         });
     }
     while let Some(joined) = set.join_next().await {
-        if let Ok(Some(mut track)) = joined {
-            let _ = upsert_track_record(conn, user_id, &mut track).await;
+        match joined {
+            Ok(Some(mut track)) => {
+                if let Err(error) = upsert_track_record(conn, user_id, &mut track).await {
+                    eprintln!(
+                        "Warning: failed to persist updated track record {:?} for user {user_id}: {}",
+                        track.id, error.message
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("Warning: tracker progress sync task failed for user {user_id}: {error}");
+            }
         }
     }
     Ok(())

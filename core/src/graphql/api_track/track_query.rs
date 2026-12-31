@@ -159,46 +159,42 @@ impl TrackRecordOrderBy {
             CursorCompare::Greater(c) => (true, c),
             CursorCompare::Less(c) => (false, c),
         };
-        if self == Self::Id {
-            let id = cursor
-                .value()
-                .parse::<i64>()
-                .map_err(|err| Error::new(err.to_string()))?;
-            let op = if is_greater { ">" } else { "<" };
-            return Ok(SqlFragment::new(
-                format!("trackrecord.id {op} ?"),
-                vec![SqlValue::Integer(id)],
-            ));
-        }
-        let (key_str, val_str) = cursor_key_value(cursor);
-        let key_id = key_str
-            .parse::<i64>()
-            .map_err(|err| Error::new(err.to_string()))?;
-        let sql_val = match self {
-            Self::Id => unreachable!(),
+        let (key_id, sql_val) = match self {
+            Self::Id => {
+                let id = cursor.value().parse::<i64>().map_err(Error::from)?;
+                let op = if is_greater { ">" } else { "<" };
+                return Ok(SqlFragment::new(
+                    format!("trackrecord.id {op} ?"),
+                    vec![SqlValue::Integer(id)],
+                ));
+            }
             Self::MangaId
             | Self::TrackerId
             | Self::RemoteId
             | Self::TotalChapters
             | Self::StartDate
             | Self::FinishDate => {
-                let parsed = val_str
-                    .parse::<i64>()
-                    .map_err(|err| Error::new(err.to_string()))?;
-                SqlValue::Integer(parsed)
+                let (key_str, val_str) = cursor_key_value(cursor);
+                let key_id = key_str.parse::<i64>().map_err(Error::from)?;
+                let parsed = val_str.parse::<i64>().map_err(Error::from)?;
+                (key_id, SqlValue::Integer(parsed))
             }
-            Self::Title => SqlValue::Text(val_str.to_owned()),
+            Self::Title => {
+                let (key_str, val_str) = cursor_key_value(cursor);
+                let key_id = key_str.parse::<i64>().map_err(Error::from)?;
+                (key_id, SqlValue::Text(val_str.to_owned()))
+            }
             Self::LastChapterRead | Self::Score => {
-                let parsed = val_str
-                    .parse::<f64>()
-                    .map_err(|err| Error::new(err.to_string()))?;
-                SqlValue::Real(parsed)
+                let (key_str, val_str) = cursor_key_value(cursor);
+                let key_id = key_str.parse::<i64>().map_err(Error::from)?;
+                let parsed = val_str.parse::<f64>().map_err(Error::from)?;
+                (key_id, SqlValue::Real(parsed))
             }
             Self::Private => {
-                let parsed = val_str
-                    .parse::<bool>()
-                    .map_err(|err| Error::new(err.to_string()))?;
-                SqlValue::Integer(i64::from(parsed))
+                let (key_str, val_str) = cursor_key_value(cursor);
+                let key_id = key_str.parse::<i64>().map_err(Error::from)?;
+                let parsed = val_str.parse::<bool>().map_err(Error::from)?;
+                (key_id, SqlValue::Integer(i64::from(parsed)))
             }
         };
         Ok(if is_greater {
