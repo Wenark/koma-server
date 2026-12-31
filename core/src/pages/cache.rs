@@ -137,7 +137,7 @@ where
         );
         let read = (cached.is_fresh(stale_before)
             || (mode == CacheMode::RefreshDownload && !cached.exists()))
-        .then(|| cached.read().map_err(Error::Storage));
+        .then(|| cached.read().map_err(Error::from));
         (cached, read)
     })
     .await?;
@@ -147,10 +147,10 @@ where
     let fetched = fetch(cached.exists()).await;
     blocking(move || {
         let result = match fetched {
-            Ok(image) => cached.store(image).map(Some).map_err(Error::Storage),
+            Ok(image) => cached.store(image).map(Some).map_err(Error::from),
             Err(error) => cached
                 .read()
-                .map_err(Error::Storage)
+                .map_err(Error::from)
                 .and_then(|image| image.map(Some).ok_or(error)),
         };
         flight.finish((stale_before, result)).1

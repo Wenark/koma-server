@@ -114,8 +114,8 @@ pub fn find_file_name_starting_with(directory_path: &str, file_name: &str) -> Op
 pub fn get_cached_image_response(
     cached_file: &str,
     file_path: &str,
-) -> Result<(Vec<u8>, String), String> {
-    let bytes = fs::read(cached_file).map_err(|error| error.to_string())?;
+) -> Result<(Vec<u8>, String), Error> {
+    let bytes = fs::read(cached_file)?;
     Ok((bytes, cached_mime(cached_file, file_path)))
 }
 
@@ -131,7 +131,7 @@ pub fn save_image(
     file_path: &str,
     image: &[u8],
     mime_type: Option<&str>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), Error> {
     let mime = mime_type
         .filter(|mime| mime.starts_with("image/"))
         .map(str::to_lowercase);
@@ -146,8 +146,7 @@ pub fn save_image(
         })
         .unwrap_or_else(|| "jpg".to_owned());
     let actual_path = format!("{file_path}.{extension}");
-    crate::util::fs::write_atomic(Path::new(&actual_path), image)
-        .map_err(|error| error.to_string())?;
+    crate::util::fs::write_atomic(Path::new(&actual_path), image)?;
     let _ = fs::remove_file(format!("{file_path}.tmp"));
     let mime = image_type
         .map(|image_type| image_type.mime().to_owned())
@@ -211,7 +210,7 @@ impl CachedImage {
             .is_some_and(|file| !is_temporary(file) && last_modified_millis(file) >= stale_before)
     }
 
-    pub(crate) fn read(&self) -> Result<Option<(Bytes, String)>, String> {
+    pub(crate) fn read(&self) -> Result<Option<(Bytes, String)>, Error> {
         self.file
             .as_deref()
             .filter(|file| !is_temporary(file))
@@ -222,9 +221,9 @@ impl CachedImage {
             .transpose()
     }
 
-    pub(crate) fn store(&self, image: FetchedImage) -> Result<(Bytes, String), String> {
+    pub(crate) fn store(&self, image: FetchedImage) -> Result<(Bytes, String), Error> {
         if image.code != 200 {
-            return self.fallback(Error::Request(image.code).to_string());
+            return self.fallback(Error::Request(image.code));
         }
         if let Some(file) = &self.file
             && !is_temporary(file)
@@ -237,7 +236,7 @@ impl CachedImage {
                     return Ok((image.body, cached_mime(file, &self.base)));
                 }
                 Ok(_) => {}
-                Err(error) => return self.fallback(error.to_string()),
+                Err(error) => return self.fallback(error.into()),
             }
         }
         match save_image(&self.base, &image.body, image.content_type.as_deref()) {
@@ -258,7 +257,7 @@ impl CachedImage {
         }
     }
 
-    fn fallback(&self, error: String) -> Result<(Bytes, String), String> {
+    fn fallback(&self, error: Error) -> Result<(Bytes, String), Error> {
         self.read()?.ok_or(error)
     }
 }
@@ -268,7 +267,7 @@ pub fn get_image_response<F>(
     file_name: &str,
     stale_before: i64,
     fetcher: F,
-) -> Result<(Vec<u8>, String), String>
+) -> Result<(Vec<u8>, String), Error>
 where
     F: FnOnce() -> Result<FetchedImage, String>,
 {
@@ -276,11 +275,11 @@ where
     let (bytes, mime) = if cached.is_fresh(stale_before) {
         cached
             .read()?
-            .ok_or_else(|| "no image fetched".to_owned())?
+            .ok_or_else(|| Error::Message("no image fetched".to_owned()))?
     } else {
         match fetcher() {
             Ok(image) => cached.store(image)?,
-            Err(error) => cached.fallback(error)?,
+            Err(error) => cached.fallback(Error::Message(error))?,
         }
     };
     Ok((bytes.into(), mime))

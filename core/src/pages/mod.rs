@@ -52,6 +52,12 @@ impl From<SourceError> for Error {
     }
 }
 
+impl From<crate::storage::Error> for Error {
+    fn from(error: crate::storage::Error) -> Self {
+        Self::Storage(error.to_string())
+    }
+}
+
 impl From<turso::Error> for Error {
     fn from(error: turso::Error) -> Self {
         Self::Db(error.into())

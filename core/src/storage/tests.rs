@@ -474,7 +474,7 @@ fn get_image_response_propagates_fetch_failure_without_cache() {
         Err("source unavailable".to_owned())
     })
     .expect_err("error");
-    assert_eq!(error, "source unavailable");
+    assert_eq!(error.to_string(), "source unavailable");
     assert_eq!(files_in_dir(&dir), Vec::<String>::new());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -485,7 +485,8 @@ fn get_image_response_propagates_non_successful_response_without_cache() {
     let response = image(500, Some("image/jpeg"), b"body");
     let error = get_image_response(&dir.to_string_lossy(), "1", 0, move || Ok(response))
         .expect_err("error");
-    assert_eq!(error, "request error! 500");
+    assert!(matches!(error, super::Error::Request(500)));
+    assert_eq!(error.to_string(), "request error! 500");
     assert_eq!(files_in_dir(&dir), Vec::<String>::new());
     let _ = fs::remove_dir_all(&dir);
 }
