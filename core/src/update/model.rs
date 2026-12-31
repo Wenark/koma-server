@@ -189,17 +189,23 @@ impl TimestampStore for MemoryTimestampStore {
     }
 }
 
-pub(crate) struct UpdateTimes(std::sync::Mutex<crate::shared_prefs::SharedPrefs>);
+pub(crate) struct UpdateTimes {
+    prefs: std::sync::Arc<std::sync::Mutex<crate::shared_prefs::SharedPrefs>>,
+    save_lock: std::sync::Arc<std::sync::Mutex<()>>,
+}
 
 impl UpdateTimes {
     pub(crate) fn open(dir: &std::path::Path) -> std::io::Result<Self> {
-        Ok(Self(std::sync::Mutex::new(
-            crate::shared_prefs::SharedPrefs::open(dir.join("updates.xml"))?,
-        )))
+        Ok(Self {
+            prefs: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::shared_prefs::SharedPrefs::open(dir.join("updates.xml"))?,
+            )),
+            save_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
+        })
     }
 
     fn read(&self, key: &str) -> i64 {
-        self.0
+        self.prefs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(key)
@@ -207,14 +213,38 @@ impl UpdateTimes {
             .unwrap_or(0)
     }
 
-    fn write(&self, key: &str, ms: i64) {
-        let mut prefs = self
-            .0
+    fn persist_latest(
+        prefs: &std::sync::Mutex<crate::shared_prefs::SharedPrefs>,
+        save_lock: &std::sync::Mutex<()>,
+    ) {
+        let _save_guard = save_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        prefs.set(key, ms.to_string());
-        if let Err(error) = prefs.save() {
+        let mut snapshot = prefs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Err(error) = snapshot.save() {
             eprintln!("Saving library update times: {error}");
+        }
+    }
+
+    fn write(&self, key: &str, ms: i64) {
+        {
+            let mut prefs = self
+                .prefs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !prefs.set(key, ms.to_string()) {
+                return;
+            }
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let prefs = std::sync::Arc::clone(&self.prefs);
+            let save_lock = std::sync::Arc::clone(&self.save_lock);
+            handle.spawn_blocking(move || Self::persist_latest(&prefs, &save_lock));
+        } else {
+            Self::persist_latest(&self.prefs, &self.save_lock);
         }
     }
 }

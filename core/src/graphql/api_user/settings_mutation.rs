@@ -82,6 +82,43 @@ impl SettingsMutationRoot {
     }
 }
 
+async fn snapshot_user_settings(
+    conn: &crate::db::Connection,
+    user_id: i64,
+) -> std::result::Result<Vec<(String, String)>, crate::user::Error> {
+    let mut rows = conn
+        .query(
+            "SELECT key, value FROM usersettings WHERE user_id = ?1",
+            (user_id,),
+        )
+        .await?;
+    let mut snapshot = Vec::new();
+    while let Some(row) = rows.next().await? {
+        snapshot.push((row.get::<String>(0)?, row.get::<String>(1)?));
+    }
+    Ok(snapshot)
+}
+
+async fn restore_user_settings(
+    conn: &crate::db::Connection,
+    user_id: i64,
+    snapshot: &[(String, String)],
+) -> std::result::Result<(), crate::user::Error> {
+    crate::db::in_scope(conn, async |conn| {
+        conn.execute("DELETE FROM usersettings WHERE user_id = ?1", (user_id,))
+            .await?;
+        for (key, value) in snapshot {
+            conn.execute(
+                "INSERT INTO usersettings (user_id, key, value) VALUES (?1, ?2, ?3)",
+                (user_id, key.as_str(), value.as_str()),
+            )
+            .await?;
+        }
+        Ok::<_, crate::user::Error>(())
+    })
+    .await
+}
+
 async fn change_settings(
     ctx: &Context<'_>,
     values: Option<&BTreeMap<String, Value>>,
@@ -93,27 +130,56 @@ async fn change_settings(
         .require_permissions(&[UserPermission::ManageSettings])
         .is_ok()
     {
-        Some(ctx.data::<Arc<ServerConfig>>()?.as_ref())
+        Some(Arc::clone(ctx.data::<Arc<ServerConfig>>()?))
     } else {
         None
     };
-    let sources = ctx.data_opt::<Arc<SourceRegistry>>().map(Arc::as_ref);
+    let sources = ctx.data_opt::<Arc<SourceRegistry>>().cloned();
+    let previous = if config.is_some() {
+        Some(
+            snapshot_user_settings(&conn, i64::from(user_id))
+                .await
+                .map_err(Error::from)?,
+        )
+    } else {
+        None
+    };
     crate::db::in_scope(&conn, async |conn| {
         if let Some(values) = values {
             settings::apply_moved_settings_to_user(conn, i64::from(user_id), values).await?;
         } else {
             settings::reset_moved_user_settings(conn, i64::from(user_id)).await?;
         }
-        if let Some(config) = config {
-            settings::with_host_refresh(config, sources, || match values {
-                Some(values) => settings::settings_update_all(config, values),
-                None => config.reset(),
-            })
-            .map_err(|err| crate::user::Error::InvalidValue(err.to_string()))?;
-        }
         Ok::<_, crate::user::Error>(())
     })
     .await
-    .map_err(|err| Error::new(err.to_string()))?;
-    Ok(Box::new(load_settings(&conn, config, user_id).await))
+    .map_err(Error::from)?;
+    if let Some(config_arc) = &config {
+        let cfg = Arc::clone(config_arc);
+        let src = sources.clone();
+        let vals = values.cloned();
+        let config_result = tokio::task::spawn_blocking(move || {
+            settings::with_host_refresh(&cfg, src.as_deref(), || match &vals {
+                Some(vals) => settings::settings_update_all(&cfg, vals),
+                None => cfg.reset(),
+            })
+        })
+        .await
+        .map_err(|err| Error::new(err.to_string()))
+        .and_then(|res| res.map_err(Error::from));
+        if let Err(err) = config_result {
+            if let Some(snapshot) = previous.as_deref()
+                && let Err(rollback_err) =
+                    restore_user_settings(&conn, i64::from(user_id), snapshot).await
+            {
+                eprintln!(
+                    "Warning: failed to roll back user settings for user {user_id}: {rollback_err}"
+                );
+            }
+            return Err(err);
+        }
+    }
+    Ok(Box::new(
+        load_settings(&conn, config.as_deref(), user_id).await,
+    ))
 }

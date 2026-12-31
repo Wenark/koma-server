@@ -308,8 +308,22 @@ async fn download_chapter_music(source: &Arc<HostSource>, all_pages: &[PageRow],
         if let Ok(fetched) = source.fetch_music(&page).await {
             let ext = music_extension(&fetched.content_type);
             let stem = music_stem(music_key);
-            if fs::create_dir_all(&music_dir).is_ok() {
-                let _ = fs::write(music_dir.join(format!("{stem}.{ext}")), &fetched.body);
+            match tokio::fs::create_dir_all(&music_dir).await {
+                Ok(()) => {
+                    let target = music_dir.join(format!("{stem}.{ext}"));
+                    if let Err(err) = tokio::fs::write(&target, &fetched.body).await {
+                        eprintln!(
+                            "Warning: failed to write music file {}: {err}",
+                            target.display()
+                        );
+                    }
+                }
+                Err(err) => {
+                    eprintln!(
+                        "Warning: failed to create music directory {}: {err}",
+                        music_dir.display()
+                    );
+                }
             }
         }
     }
