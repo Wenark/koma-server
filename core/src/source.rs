@@ -11,7 +11,7 @@ pub use suwayomi_source_host::{
     STATUS_UNKNOWN, STATUS_UPCOMING, SortSelection, SourceError, SourceInfo, SourceUrls,
     SpawnFuture, StubSource, TriState, UNSUPPORTED_ERROR, UPSERT_SOURCE_SQL, UpdateStrategy, Urls,
     WasmExtensions, WasmSource, load_wasm_extensions, load_wasm_files, normalize_language,
-    persist_wasm_extensions, shared_http_client, types,
+    persist_wasm_activation, persist_wasm_extensions, shared_http_client, types,
 };
 
 #[cfg(test)]

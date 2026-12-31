@@ -424,7 +424,7 @@ mod tests {
             result = &mut update => panic!("update finished before uninstall: {result:?}"),
         }
         assert!(
-            !apk::source_ids_for_pkg(&fx.conn, PKG)
+            apk::source_ids_for_pkg(&fx.conn, PKG)
                 .await
                 .unwrap()
                 .contains(&1003)

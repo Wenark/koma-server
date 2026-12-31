@@ -336,6 +336,30 @@ pub async fn persist(conn: &turso::Connection, loaded: &Loaded) -> turso::Result
     result
 }
 
+pub async fn persist_activation(
+    conn: &turso::Connection,
+    pkg_name: &str,
+    loaded: &Loaded,
+) -> turso::Result<()> {
+    if loaded.is_empty() {
+        return Ok(());
+    }
+    conn.execute("BEGIN IMMEDIATE", ()).await?;
+    let result = async {
+        persist_rows(conn, loaded).await?;
+        conn.execute(
+            "UPDATE extension SET has_update = 0, is_obsolete = 0, class_name = '' WHERE pkg_name = ?1",
+            [pkg_name],
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
+    let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+    conn.execute(end, ()).await?;
+    result
+}
+
 pub const UPSERT_SOURCE_SQL: &str = "INSERT INTO source (id, name, lang, extension, content_warning) \
      SELECT ?1, ?2, ?3, id, ?4 FROM extension WHERE pkg_name = ?5 \
      ON CONFLICT(id) DO UPDATE SET name = excluded.name, lang = excluded.lang, extension = excluded.extension, content_warning = excluded.content_warning";

@@ -364,7 +364,9 @@ pub(crate) async fn auto_install_for_store(
     }
     let mut paths = Vec::new();
     for (pkg, package) in staged {
-        match package.publish(dir, &pkg) {
+        let dir_owned = dir.to_path_buf();
+        let pkg_owned = pkg.clone();
+        match run_blocking(move || package.publish(&dir_owned, &pkg_owned)).await {
             Ok(path) => paths.push(path),
             Err(error) => {
                 eprintln!("Warning: auto-install failed for {pkg} from {index_url}: {error}");
@@ -385,12 +387,15 @@ pub(crate) async fn auto_install_for_store(
         return 0;
     }
     for pkg in &installed_pkgs {
-        let _ = conn
+        if let Err(error) = conn
             .execute(
                 "UPDATE extension SET has_update = 0, is_obsolete = 0, store_index_url = ?1 WHERE pkg_name = ?2",
                 (index_url, pkg.as_str()),
             )
-            .await;
+            .await
+        {
+            eprintln!("Warning: auto-install could not update metadata for {pkg}: {error}");
+        }
     }
     installed_pkgs.len()
 }
@@ -412,7 +417,7 @@ pub(crate) async fn install_if_wasm(
     index_url: &str,
     pkg_name: &str,
 ) -> Result<Option<StagedPackage>, Error> {
-    if !is_pinned(dir, index_url)? {
+    if !load_pins_async(dir).await?.contains_key(index_url) {
         return Ok(None);
     }
     let document = verified_index(dir, index_url).await?;
@@ -440,22 +445,83 @@ pub(crate) async fn stage(
     index_url: &str,
     extension: &NetworkExtension,
 ) -> Result<StagedPackage, Error> {
-    let dir = tempfile::tempdir_in(dir)?;
+    let dir_owned = dir.to_path_buf();
+    let dir = run_blocking(move || Ok(tempfile::tempdir_in(dir_owned)?)).await?;
     let path = install_extension(dir.path(), index_url, extension).await?;
     Ok(StagedPackage { dir, path })
+}
+
+struct PublishBackup {
+    backup_dir: tempfile::TempDir,
+    wasm: PathBuf,
+    site: PathBuf,
+    had_wasm: bool,
+    had_site: bool,
+    created_engines: Vec<PathBuf>,
+}
+
+impl PublishBackup {
+    fn restore_sync(self) {
+        let backup_path = self.backup_dir.path();
+        if self.had_wasm {
+            let _ = std::fs::copy(backup_path.join("prev.wasm"), &self.wasm);
+        } else {
+            let _ = remove(&self.wasm);
+        }
+        if self.had_site {
+            let _ = std::fs::copy(backup_path.join("prev.json"), &self.site);
+        } else {
+            let _ = remove(&self.site);
+        }
+        for engine in self.created_engines {
+            let _ = remove(&engine);
+        }
+        drop(self.backup_dir);
+    }
+
+    async fn restore(self) {
+        let _ = tokio::task::spawn_blocking(move || self.restore_sync()).await;
+    }
+
+    async fn discard(self) {
+        let _ = tokio::task::spawn_blocking(move || drop(self.backup_dir)).await;
+    }
+}
+
+fn publish_engines(
+    staged_dir: &Path,
+    engines_dir: &Path,
+    created: &mut Vec<PathBuf>,
+) -> Result<(), Error> {
+    std::fs::create_dir_all(engines_dir)?;
+    for entry in std::fs::read_dir(staged_dir.join("engines"))? {
+        let entry = entry?;
+        let dest = engines_dir.join(entry.file_name());
+        if dest.is_file() {
+            continue;
+        }
+        let staged_copy = engines_dir.join(format!(
+            ".{}.{}.tmp",
+            entry.file_name().to_string_lossy(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::copy(entry.path(), &staged_copy)?;
+        if let Err(error) = std::fs::rename(&staged_copy, &dest) {
+            let _ = remove(&staged_copy);
+            return Err(error.into());
+        }
+        created.push(dest);
+    }
+    Ok(())
 }
 
 impl StagedPackage {
     fn publish(&self, dir: &Path, pkg: &str) -> Result<PathBuf, Error> {
         let wasm = wasm_path(dir, pkg)?;
         let site = package_path(dir, pkg, "json")?;
+        let mut created = Vec::new();
         let (target, obsolete) = if self.path.extension().is_some_and(|ext| ext == "json") {
-            let engines = dir.join("engines");
-            std::fs::create_dir_all(&engines)?;
-            for entry in std::fs::read_dir(self.dir.path().join("engines"))? {
-                let entry = entry?;
-                std::fs::rename(entry.path(), engines.join(entry.file_name()))?;
-            }
+            publish_engines(self.dir.path(), &dir.join("engines"), &mut created)?;
             (site, wasm)
         } else {
             (wasm, site)
@@ -463,6 +529,57 @@ impl StagedPackage {
         std::fs::rename(&self.path, &target)?;
         remove(&obsolete)?;
         Ok(target)
+    }
+
+    async fn publish_with_backup(self, dir: &Path, pkg: &str) -> Result<PublishBackup, Error> {
+        let dir_owned = dir.to_path_buf();
+        let pkg_owned = pkg.to_owned();
+        run_blocking(move || {
+            let wasm = wasm_path(&dir_owned, &pkg_owned)?;
+            let site = package_path(&dir_owned, &pkg_owned, "json")?;
+            let backup_dir = tempfile::tempdir_in(&dir_owned)?;
+            let mut had_wasm = false;
+            if wasm.is_file() {
+                std::fs::copy(&wasm, backup_dir.path().join("prev.wasm"))?;
+                had_wasm = true;
+            }
+            let mut had_site = false;
+            if site.is_file() {
+                std::fs::copy(&site, backup_dir.path().join("prev.json"))?;
+                had_site = true;
+            }
+            let mut backup = PublishBackup {
+                backup_dir,
+                wasm: wasm.clone(),
+                site: site.clone(),
+                had_wasm,
+                had_site,
+                created_engines: Vec::new(),
+            };
+            let result = (|| -> Result<(), Error> {
+                let (target, obsolete) = if self.path.extension().is_some_and(|ext| ext == "json") {
+                    publish_engines(
+                        self.dir.path(),
+                        &dir_owned.join("engines"),
+                        &mut backup.created_engines,
+                    )?;
+                    (site, wasm)
+                } else {
+                    (wasm, site)
+                };
+                std::fs::rename(&self.path, &target)?;
+                remove(&obsolete)?;
+                Ok(())
+            })();
+            match result {
+                Ok(()) => Ok(backup),
+                Err(error) => {
+                    backup.restore_sync();
+                    Err(error)
+                }
+            }
+        })
+        .await
     }
 }
 
@@ -571,27 +688,32 @@ pub(crate) async fn activate_wasm_with(
     {
         return Err(rejected(format!("{pkg_name} could not be loaded")));
     }
-    let _guard = package_lock(pkg_name).lock().await;
-    package.publish(dir, pkg_name)?;
     let new_ids: HashSet<i64> = extensions
         .iter()
         .flat_map(|(_, manifest)| manifest.sources.iter().map(|source| source.id))
         .collect();
+    let _guard = package_lock(pkg_name).lock().await;
+    let old_source_ids = apk::source_ids_for_pkg(conn, pkg_name).await?;
+    let old_apk = apk::installed_apk_info(conn, dir, pkg_name).await?;
+    let backup = package.publish_with_backup(dir, pkg_name).await?;
+    if let Err(error) =
+        crate::db::persist_wasm_activation(conn, pkg_name.to_owned(), extensions).await
+    {
+        backup.restore().await;
+        return Err(error.into());
+    }
     for &id in &new_ids {
         registry.register_staged(&staged, id);
     }
-    apk::unload_and_remove_files_keeping(conn, registry, dir, pkg_name, &new_ids).await?;
-    for id in apk::source_ids_for_pkg(conn, pkg_name).await? {
+    for &id in &old_source_ids {
         if !new_ids.contains(&id) {
             registry.unregister(id);
         }
     }
-    crate::db::persist_wasm_extensions(conn, extensions).await?;
-    conn.execute(
-        "UPDATE extension SET has_update = 0, is_obsolete = 0, class_name = '' WHERE pkg_name = ?1",
-        [pkg_name],
-    )
-    .await?;
+    if let Some(old_apk) = old_apk {
+        apk::finalize_apk_removal(registry, dir, &old_apk, &old_source_ids, &new_ids).await;
+    }
+    backup.discard().await;
     Ok(())
 }
 
@@ -1023,4 +1145,115 @@ async fn broken_update_preserves_installed_package() {
         .is_err()
     );
     assert_eq!(std::fs::read(installed).unwrap(), b"previous");
+}
+#[cfg(test)]
+struct StaticLoader {
+    manifest: crate::source::Manifest,
+}
+
+#[cfg(test)]
+impl WasmLoader for StaticLoader {
+    fn load(
+        &self,
+        registry: &SourceRegistry,
+        path: PathBuf,
+    ) -> impl std::future::Future<Output = Result<WasmExtensions, SourceError>> + Send {
+        for src in &self.manifest.sources {
+            registry.register(
+                src.id,
+                std::sync::Arc::new(crate::source::HostSource::Stub(
+                    crate::source::StubSource::new(src.id),
+                )),
+            );
+        }
+        let file = path
+            .file_name()
+            .map_or_default(|name| name.to_string_lossy().into_owned());
+        std::future::ready(Ok(vec![(file, self.manifest.clone())]))
+    }
+}
+
+#[tokio::test]
+async fn db_failure_after_publish_rolls_back_disk_registry_and_db() {
+    use std::sync::Arc;
+
+    use crate::source::{HostSource, Manifest, SourceInfo, StubSource};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::db::open(":memory:").await.unwrap();
+    let conn = db.connection();
+    conn.execute(
+        "INSERT INTO extension (apk_name, name, pkg_name, version_name, version_code, lang, is_installed, extension_lib, content_warning)          VALUES ('en.demo.wasm', 'Demo', 'en.demo', '1.6.1', 1, 'en', 1, '1.6', 0)",
+        (),
+    )
+    .await
+    .unwrap();
+    conn.execute(
+        "INSERT INTO source (id, name, lang, extension, content_warning)          SELECT 1001, 'Old', 'en', id, 0 FROM extension WHERE pkg_name = 'en.demo'",
+        (),
+    )
+    .await
+    .unwrap();
+    conn.execute(
+        "CREATE TRIGGER fail_ext_update BEFORE UPDATE ON extension BEGIN SELECT RAISE(ABORT, 'injected db failure'); END",
+        (),
+    )
+    .await
+    .unwrap();
+
+    let installed = wasm_path(dir.path(), "en.demo").unwrap();
+    std::fs::write(&installed, b"previous").unwrap();
+
+    let registry = SourceRegistry::new();
+    registry.set_extensions_dir(dir.path().to_path_buf());
+    registry.register(1001, Arc::new(HostSource::Stub(StubSource::new(1001))));
+
+    let temp = tempfile::tempdir_in(dir.path()).unwrap();
+    let staged_path = wasm_path(temp.path(), "en.demo").unwrap();
+    std::fs::write(&staged_path, b"new-version").unwrap();
+    let package = StagedPackage {
+        dir: temp,
+        path: staged_path,
+    };
+    let loader = StaticLoader {
+        manifest: Manifest {
+            pkg: "en.demo".to_owned(),
+            name: "Demo".to_owned(),
+            lang: "en".to_owned(),
+            version_code: 2,
+            content_warning: 0,
+            sources: vec![SourceInfo {
+                id: 2002,
+                name: "New".to_owned(),
+                lang: "en".to_owned(),
+                supports_latest: false,
+                is_configurable: false,
+                display_name: "New (EN)".to_owned(),
+                base_url: None,
+                home_url: None,
+            }],
+        },
+    };
+
+    assert!(
+        activate_wasm_with(&conn, &registry, dir.path(), "en.demo", package, &loader)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&installed).unwrap(), b"previous");
+    assert!(registry.get(1001).is_some());
+    assert!(registry.get(2002).is_none());
+    let mut rows = conn
+        .query(
+            "SELECT version_code FROM extension WHERE pkg_name = 'en.demo'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+        1
+    );
+    let ids = apk::source_ids_for_pkg(&conn, "en.demo").await.unwrap();
+    assert_eq!(ids, vec![1001]);
 }
