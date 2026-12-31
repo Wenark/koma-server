@@ -166,7 +166,7 @@ impl BgmOAuth {
     }
 
     pub fn to_json(&self) -> TrackResult<String> {
-        serde_json::to_string(self).map_err(|error| TrackError::message(error.to_string()))
+        serde_json::to_string(self).map_err(TrackError::from)
     }
 
     #[must_use]
@@ -261,8 +261,7 @@ struct BgmUser {
 }
 
 pub fn parse_search(body: &str, track_id: i32) -> TrackResult<Vec<TrackSearch>> {
-    let parsed: BgmSearchResult =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: BgmSearchResult = serde_json::from_str(body)?;
     Ok(parsed
         .data
         .into_iter()
@@ -272,8 +271,7 @@ pub fn parse_search(body: &str, track_id: i32) -> TrackResult<Vec<TrackSearch>> 
 }
 
 pub fn parse_collection(body: &str, track: &mut Track) -> TrackResult<()> {
-    let parsed: BgmCollectionResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: BgmCollectionResponse = serde_json::from_str(body)?;
     track.status = from_api_status(parsed.collection_type)?;
     track.last_chapter_read = f64::from(parsed.ep_status.unwrap_or(0));
     track.score = f64::from(parsed.rate.unwrap_or(0));
@@ -282,8 +280,7 @@ pub fn parse_collection(body: &str, track: &mut Track) -> TrackResult<()> {
 }
 
 pub fn parse_user(body: &str) -> TrackResult<String> {
-    let parsed: BgmUser =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: BgmUser = serde_json::from_str(body)?;
     Ok(parsed.username)
 }
 

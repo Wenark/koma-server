@@ -372,8 +372,7 @@ impl Kitsu {
         let request =
             add_request(track, &tracker_user)?.with_headers(self.auth_headers(user_id).await?);
         let body = self.http.execute_success(&request).await?;
-        let parsed: RawKitsuAddResponse =
-            serde_json::from_str(&body).map_err(|error| TrackError::message(error.to_string()))?;
+        let parsed: RawKitsuAddResponse = serde_json::from_str(&body)?;
         track.library_id = Some(parsed.data.id);
         Ok(())
     }
@@ -403,8 +402,7 @@ impl Kitsu {
         }
         let key_request = algolia_key_request().with_headers(self.auth_headers(user_id).await?);
         let key_body = self.http.execute_success(&key_request).await?;
-        let parsed: RawKitsuAlgoliaKeyResponse = serde_json::from_str(&key_body)
-            .map_err(|error| TrackError::message(error.to_string()))?;
+        let parsed: RawKitsuAlgoliaKeyResponse = serde_json::from_str(&key_body)?;
         let key = parsed.media.key;
         *self.algolia_key.write().await = Some((key.clone(), Instant::now()));
         Ok(key)
@@ -458,8 +456,7 @@ impl Kitsu {
     pub async fn current_user(&self, user_id: i32) -> TrackResult<String> {
         let request = current_user_request().with_headers(self.auth_headers(user_id).await?);
         let body = self.http.execute_success(&request).await?;
-        let parsed: RawKitsuCurrentUserResponse =
-            serde_json::from_str(&body).map_err(|error| TrackError::message(error.to_string()))?;
+        let parsed: RawKitsuCurrentUserResponse = serde_json::from_str(&body)?;
         parsed
             .data
             .into_iter()
@@ -470,8 +467,7 @@ impl Kitsu {
 }
 
 pub(crate) fn parse_algolia(body: &str) -> TrackResult<Vec<TrackSearch>> {
-    let parsed: RawKitsuAlgoliaResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawKitsuAlgoliaResponse = serde_json::from_str(body)?;
     let offset = date::local_offset_seconds(date::now_millis());
     let mut results = Vec::with_capacity(parsed.hits.len());
     for hit in parsed.hits {
@@ -511,8 +507,7 @@ fn algolia_hit_into_search(hit: RawKitsuAlgoliaHit, offset_seconds: i32) -> Trac
 }
 
 pub(crate) fn parse_list(body: &str, offset_seconds: i32) -> TrackResult<Option<Track>> {
-    let parsed: RawKitsuListResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawKitsuListResponse = serde_json::from_str(body)?;
     let Some(user_data) = parsed.data.into_iter().next() else {
         return Ok(None);
     };

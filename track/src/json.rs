@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use crate::{TrackError, TrackResult};
 
 pub fn parse(text: &str) -> TrackResult<Value> {
-    serde_json::from_str(text).map_err(|error| TrackError::message(error.to_string()))
+    serde_json::from_str(text).map_err(TrackError::from)
 }
 
 fn missing(key: &str) -> TrackError {

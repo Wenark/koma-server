@@ -364,8 +364,6 @@ struct RawAlStaffNode {
 
 #[derive(Deserialize)]
 struct RawAlStaffEdge {
-    #[expect(dead_code)]
-    id: i32,
     role: String,
     node: RawAlStaffNode,
 }
@@ -712,14 +710,12 @@ impl Anilist {
 }
 
 fn parse_add_manga(body: &str) -> TrackResult<i64> {
-    let parsed: RawAlAddResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawAlAddResponse = serde_json::from_str(body)?;
     Ok(parsed.data.save_media_list_entry.id)
 }
 
 pub(crate) fn parse_search(body: &str, offset_seconds: i32) -> TrackResult<Vec<TrackSearch>> {
-    let parsed: RawAlSearchResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawAlSearchResponse = serde_json::from_str(body)?;
     Ok(parsed
         .data
         .page
@@ -730,8 +726,7 @@ pub(crate) fn parse_search(body: &str, offset_seconds: i32) -> TrackResult<Vec<T
 }
 
 pub(crate) fn parse_user_list(body: &str, offset_seconds: i32) -> TrackResult<Vec<Track>> {
-    let parsed: RawAlUserListResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawAlUserListResponse = serde_json::from_str(body)?;
     parsed
         .data
         .page
@@ -758,8 +753,7 @@ fn parse_user_manga(item: RawAlMediaListEntry, offset_seconds: i32) -> TrackResu
 }
 
 fn parse_current_user(body: &str) -> TrackResult<(i32, String)> {
-    let parsed: RawAlCurrentUserResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawAlCurrentUserResponse = serde_json::from_str(body)?;
     Ok((
         parsed.data.viewer.id,
         parsed.data.viewer.media_list_options.score_format,

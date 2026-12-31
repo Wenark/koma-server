@@ -635,8 +635,7 @@ pub fn into_search_item(track_id: i32, item: MangaBakaItem) -> TrackSearch {
 }
 
 pub fn parse_search_result(track_id: i32, body: &str) -> TrackResult<Vec<TrackSearch>> {
-    let parsed: RawMangaBakaSearchResult =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawMangaBakaSearchResult = serde_json::from_str(body)?;
     Ok(parsed
         .data
         .into_iter()
@@ -645,20 +644,17 @@ pub fn parse_search_result(track_id: i32, body: &str) -> TrackResult<Vec<TrackSe
 }
 
 pub fn parse_item_result(body: &str) -> TrackResult<MangaBakaItem> {
-    let parsed: RawMangaBakaItemResult =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawMangaBakaItemResult = serde_json::from_str(body)?;
     Ok(MangaBakaItem::from(parsed.data))
 }
 
 pub fn parse_list_result(body: &str) -> TrackResult<MangaBakaListEntry> {
-    let parsed: MangaBakaListResult =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: MangaBakaListResult = serde_json::from_str(body)?;
     Ok(parsed.data)
 }
 
 pub fn parse_user_profile(body: &str) -> TrackResult<MangaBakaUserProfile> {
-    let parsed: MangaBakaUserProfileResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: MangaBakaUserProfileResponse = serde_json::from_str(body)?;
     Ok(parsed.data)
 }
 

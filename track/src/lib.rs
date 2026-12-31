@@ -66,6 +66,24 @@ impl From<serde_json::Error> for TrackError {
     }
 }
 
+impl From<reqwest::Error> for TrackError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Io(error.to_string())
+    }
+}
+
+impl From<reqwest::header::InvalidHeaderName> for TrackError {
+    fn from(error: reqwest::header::InvalidHeaderName) -> Self {
+        Self::Io(error.to_string())
+    }
+}
+
+impl From<reqwest::header::InvalidHeaderValue> for TrackError {
+    fn from(error: reqwest::header::InvalidHeaderValue) -> Self {
+        Self::Io(error.to_string())
+    }
+}
+
 pub type TrackResult<T> = Result<T, TrackError>;
 
 #[expect(async_fn_in_trait)]

@@ -526,20 +526,17 @@ struct RawMalPaging {
 }
 
 fn parse_user(body: &str) -> TrackResult<String> {
-    let parsed: RawMalUser =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawMalUser = serde_json::from_str(body)?;
     Ok(parsed.name)
 }
 
 fn parse_search_ids(body: &str) -> TrackResult<Vec<i64>> {
-    let parsed: RawMalSearchIds =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawMalSearchIds = serde_json::from_str(body)?;
     Ok(parsed.data.into_iter().map(|item| item.node.id).collect())
 }
 
 pub(crate) fn parse_manga_details(body: &str) -> TrackResult<TrackSearch> {
-    let parsed: RawMalMangaDetails =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawMalMangaDetails = serde_json::from_str(body)?;
     let mut search = TrackSearch::create(TRACKER_ID);
     search.remote_id = parsed.id;
     search.title = parsed.title.into_boxed_str();
@@ -560,11 +557,11 @@ pub(crate) fn parse_manga_details(body: &str) -> TrackResult<TrackSearch> {
 }
 
 fn parse_list_item_status(body: &str) -> TrackResult<MalListItemStatus> {
-    serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))
+    serde_json::from_str(body).map_err(TrackError::from)
 }
 
 fn parse_list_item(body: &str) -> TrackResult<MalListItem> {
-    serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))
+    serde_json::from_str(body).map_err(TrackError::from)
 }
 
 struct UserSearchPage {
@@ -573,8 +570,7 @@ struct UserSearchPage {
 }
 
 fn parse_user_search(body: &str) -> TrackResult<UserSearchPage> {
-    let parsed: RawMalUserSearch =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawMalUserSearch = serde_json::from_str(body)?;
     let items = parsed
         .data
         .into_iter()

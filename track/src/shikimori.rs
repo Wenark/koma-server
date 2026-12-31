@@ -233,14 +233,12 @@ struct RawSmUserId {
 }
 
 pub fn parse_manga(body: &str) -> TrackResult<SmManga> {
-    let raw: RawSmManga =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let raw: RawSmManga = serde_json::from_str(body)?;
     Ok(SmManga::from(raw))
 }
 
 pub fn parse_search(body: &str, track_id: i32) -> TrackResult<Vec<TrackSearch>> {
-    let items: Vec<RawSmManga> =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let items: Vec<RawSmManga> = serde_json::from_str(body)?;
     Ok(items
         .into_iter()
         .map(|item| SmManga::from(item).into_track_search(track_id))
@@ -248,8 +246,7 @@ pub fn parse_search(body: &str, track_id: i32) -> TrackResult<Vec<TrackSearch>> 
 }
 
 pub fn parse_user_list(body: &str, manga: &SmManga, track_id: i32) -> TrackResult<Option<Track>> {
-    let entries: Vec<RawSmUserRate> =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let entries: Vec<RawSmUserRate> = serde_json::from_str(body)?;
     if entries.len() > 1 {
         return Err(TrackError::message("Too many manga in response"));
     }
@@ -270,14 +267,12 @@ pub fn parse_user_list(body: &str, manga: &SmManga, track_id: i32) -> TrackResul
 }
 
 pub fn parse_add_response(body: &str) -> TrackResult<i64> {
-    let parsed: RawSmId =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawSmId = serde_json::from_str(body)?;
     Ok(parsed.id)
 }
 
 pub fn parse_current_user(body: &str) -> TrackResult<i32> {
-    let parsed: RawSmUserId =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawSmUserId = serde_json::from_str(body)?;
     Ok(parsed.id)
 }
 

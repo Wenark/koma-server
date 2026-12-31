@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::TrackError;
@@ -158,16 +160,13 @@ impl HttpClient {
     pub async fn execute(&self, request: &HttpRequest) -> Result<HttpResponse, TrackError> {
         let mut headers = HeaderMap::new();
         for (name, value) in &request.headers {
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|error| TrackError::io(error.to_string()))?;
-            let value =
-                HeaderValue::from_str(value).map_err(|error| TrackError::io(error.to_string()))?;
+            let name = HeaderName::from_bytes(name.as_bytes())?;
+            let value = HeaderValue::from_str(value)?;
             headers.insert(name, value);
         }
         if let Some(body) = &request.body {
             let name = HeaderName::from_static("content-type");
-            let value = HeaderValue::from_str(&body.content_type)
-                .map_err(|error| TrackError::io(error.to_string()))?;
+            let value = HeaderValue::from_str(&body.content_type)?;
             headers.insert(name, value);
         }
 
@@ -179,15 +178,9 @@ impl HttpClient {
             builder = builder.body(body.data.clone());
         }
 
-        let response = builder
-            .send()
-            .await
-            .map_err(|error| TrackError::io(error.to_string()))?;
+        let response = builder.send().await?;
         let status = response.status().as_u16();
-        let body = response
-            .text()
-            .await
-            .map_err(|error| TrackError::io(error.to_string()))?;
+        let body = response.text().await?;
         Ok(HttpResponse { status, body })
     }
 
@@ -204,28 +197,16 @@ impl HttpClient {
     }
 }
 
-fn percent_encode(input: &str, keep: impl Fn(u8) -> bool, space: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+fn percent_encode(out: &mut String, input: &str, keep: impl Fn(u8) -> bool, space: &str) {
     for byte in input.bytes() {
         if keep(byte) {
             out.push(char::from(byte));
         } else if byte == b' ' {
             out.push_str(space);
         } else {
-            out.push('%');
-            out.push(
-                char::from_digit(u32::from(byte >> 4), 16)
-                    .unwrap_or('0')
-                    .to_ascii_uppercase(),
-            );
-            out.push(
-                char::from_digit(u32::from(byte & 0x0F), 16)
-                    .unwrap_or('0')
-                    .to_ascii_uppercase(),
-            );
+            let _ = write!(out, "%{byte:02X}");
         }
     }
-    out
 }
 
 fn is_alphanumeric(byte: u8) -> bool {
@@ -234,7 +215,9 @@ fn is_alphanumeric(byte: u8) -> bool {
 
 #[must_use]
 pub fn uri_query_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
     percent_encode(
+        &mut out,
         input,
         |byte| {
             is_alphanumeric(byte)
@@ -244,16 +227,24 @@ pub fn uri_query_encode(input: &str) -> String {
                 )
         },
         "%20",
-    )
+    );
+    out
 }
 
 #[must_use]
 pub fn form_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    append_form_encoded(&mut out, input);
+    out
+}
+
+fn append_form_encoded(out: &mut String, input: &str) {
     percent_encode(
+        out,
         input,
         |byte| is_alphanumeric(byte) || matches!(byte, b'-' | b'_' | b'.' | b'*'),
         "+",
-    )
+    );
 }
 
 #[must_use]
@@ -263,11 +254,16 @@ pub fn query_param(name: &str, value: &str) -> String {
 
 #[must_use]
 pub fn form_body(pairs: &[(&str, &str)]) -> String {
-    pairs
-        .iter()
-        .map(|(name, value)| format!("{}={}", form_encode(name), form_encode(value)))
-        .collect::<Vec<_>>()
-        .join("&")
+    let mut out = String::new();
+    for (name, value) in pairs {
+        if !out.is_empty() {
+            out.push('&');
+        }
+        append_form_encoded(&mut out, name);
+        out.push('=');
+        append_form_encoded(&mut out, value);
+    }
+    out
 }
 
 #[must_use]
