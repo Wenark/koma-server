@@ -63,14 +63,11 @@ pub struct StoredFile {
 #[derive(Debug)]
 struct TempFolder {
     path: PathBuf,
-    owned: bool,
 }
 
 impl Drop for TempFolder {
     fn drop(&mut self) {
-        if self.owned {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
+        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
@@ -86,10 +83,7 @@ impl TemporaryFileStorage {
         let folder = std::env::temp_dir().join(format!("koma-server-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&folder)?;
         Ok(Self {
-            folder: Arc::new(TempFolder {
-                path: folder,
-                owned: true,
-            }),
+            folder: Arc::new(TempFolder { path: folder }),
             files: Arc::new(RwLock::new(HashMap::new())),
             upload_permits: Arc::new(tokio::sync::Semaphore::new(
                 MAX_CONCURRENT_MULTIPART_UPLOADS,
@@ -304,18 +298,17 @@ pub fn graphql_router(
     db: Arc<Database>,
     config: Arc<ServerConfig>,
     jwt_secret: String,
-) -> Router {
-    let file_storage = TemporaryFileStorage::new().unwrap_or_else(|_| TemporaryFileStorage {
-        folder: Arc::new(TempFolder {
-            path: std::env::temp_dir(),
-            owned: false,
-        }),
-        files: Arc::new(RwLock::new(HashMap::new())),
-        upload_permits: Arc::new(tokio::sync::Semaphore::new(
-            MAX_CONCURRENT_MULTIPART_UPLOADS,
-        )),
-    });
-    graphql_router_for_schema(schema, db, config, jwt_secret, file_storage, None, None)
+) -> std::io::Result<Router> {
+    let file_storage = TemporaryFileStorage::new()?;
+    Ok(graphql_router_for_schema(
+        schema,
+        db,
+        config,
+        jwt_secret,
+        file_storage,
+        None,
+        None,
+    ))
 }
 
 pub fn graphql_router_for_schema<Q, M, S>(

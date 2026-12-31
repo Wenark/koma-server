@@ -131,7 +131,7 @@ async fn spawn_test_server(
 #[tokio::test]
 async fn placeholder_app_schema_router_handles_json_post() {
     let db = test_db().await;
-    let router = graphql_router(build_schema(), db, default_config(), "secret".to_owned());
+    let router = graphql_router(build_schema(), db, default_config(), "secret".to_owned()).unwrap();
     let addr = spawn_router(router).await;
     let client = reqwest::Client::new();
     let resp = client
