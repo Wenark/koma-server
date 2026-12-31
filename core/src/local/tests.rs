@@ -224,7 +224,12 @@ fn page_lists_match_original() {
                     .collect();
                 assert_eq!(rendered, case.pages, "{}", case.chapter_url);
             }
-            Err(error) => assert_eq!(Some(error.as_str()), case.error, "{}", case.chapter_url),
+            Err(error) => assert_eq!(
+                Some(error.to_string().as_str()),
+                case.error,
+                "{}",
+                case.chapter_url
+            ),
         }
     }
 }
@@ -303,7 +308,12 @@ fn formats_match_original() {
             }
             Err(error) => {
                 assert_eq!(None, case.format, "{}", case.chapter_url);
-                assert_eq!(Some(error.as_str()), case.error, "{}", case.chapter_url);
+                assert_eq!(
+                    Some(error.to_string().as_str()),
+                    case.error,
+                    "{}",
+                    case.chapter_url
+                );
             }
         }
     }

@@ -182,7 +182,7 @@ impl LocalSource {
         let Some(chapter) = chapters.last() else {
             return Ok((dir.to_path_buf(), manga, None));
         };
-        let format = self.get_format(chapter).map_err(Error::Message)?;
+        let format = self.get_format(chapter)?;
         let cover_bytes = if manga.thumbnail_url.is_none() {
             Self::cover_bytes(&format).ok().flatten()
         } else {
@@ -313,7 +313,7 @@ impl LocalSource {
             }
             Format::Zip(file) => {
                 let mut zip = zip::ZipArchive::new(std::fs::File::open(file)?)?;
-                let entries = loader::zip_image_entries(&mut zip).map_err(Error::Message)?;
+                let entries = loader::zip_image_entries(&mut zip)?;
                 let Some((index, _)) = entries.first() else {
                     return Ok(None);
                 };
@@ -334,13 +334,12 @@ impl LocalSource {
         }
     }
 
-    pub fn get_page_list(&self, chapter: &Chapter) -> Result<Vec<Page>, String> {
+    pub fn get_page_list(&self, chapter: &Chapter) -> LocalResult<Vec<Page>> {
         let format = self.get_format(chapter)?;
         match format {
             Format::Directory(directory) => {
                 let root = self.local_manga_root();
-                let images =
-                    loader::directory_images(&directory).map_err(|error| error.to_string())?;
+                let images = loader::directory_images(&directory)?;
                 Ok(images
                     .iter()
                     .enumerate()
@@ -363,8 +362,7 @@ impl LocalSource {
                     },
                 })
                 .collect()),
-            Format::Rar(file) => Ok(loader::rar_images(&file)
-                .map_err(|error| error.to_string())?
+            Format::Rar(file) => Ok(loader::rar_images(&file)?
                 .into_iter()
                 .enumerate()
                 .map(|(index, name)| Page {
@@ -376,8 +374,7 @@ impl LocalSource {
                     },
                 })
                 .collect()),
-            Format::Epub(file) => Ok(loader::epub_images(&file)
-                .map_err(|error| error.to_string())?
+            Format::Epub(file) => Ok(loader::epub_images(&file)?
                 .into_iter()
                 .enumerate()
                 .map(|(index, name)| Page {
@@ -392,7 +389,7 @@ impl LocalSource {
         }
     }
 
-    pub fn get_format(&self, chapter: &Chapter) -> Result<Format, String> {
+    pub fn get_format(&self, chapter: &Chapter) -> LocalResult<Format> {
         let mut found = None;
         for base in self.file_system.base_directories() {
             let candidate = base.join(&chapter.url);
@@ -401,8 +398,8 @@ impl LocalSource {
                 break;
             }
         }
-        let path = found.ok_or_else(|| "Chapter not found".to_owned())?;
-        Format::value_of(&path).map_err(|_| "Invalid chapter format".to_owned())
+        let path = found.ok_or_else(|| Error::Message("Chapter not found".to_owned()))?;
+        Format::value_of(&path).map_err(|_| Error::InvalidChapterFormat)
     }
 
     pub fn get_manga_update(

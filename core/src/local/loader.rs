@@ -58,25 +58,23 @@ pub fn directory_images(directory: &Path) -> LocalResult<Vec<PathBuf>> {
     Ok(paths)
 }
 
-pub fn zip_images(path: &Path) -> Result<Vec<(usize, String)>, String> {
-    let file = File::open(path).map_err(|error| error.to_string())?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
+pub fn zip_images(path: &Path) -> LocalResult<Vec<(usize, String)>> {
+    let file = File::open(path)?;
+    let mut zip = zip::ZipArchive::new(file)?;
     zip_image_entries(&mut zip)
 }
 
 pub(crate) fn zip_image_entries(
     zip: &mut zip::ZipArchive<File>,
-) -> Result<Vec<(usize, String)>, String> {
+) -> LocalResult<Vec<(usize, String)>> {
     let mut entries = Vec::new();
     for index in 0..zip.len() {
-        let mut entry = zip.by_index(index).map_err(|error| error.to_string())?;
+        let mut entry = zip.by_index(index)?;
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().map_err(|error| error.to_string())?.to_string();
-        let image = name_is_image(&name, || read_head_from(entry.by_ref()))
-            .map_err(|error| error.to_string())?;
-        if image {
+        let name = entry.name()?.into_owned();
+        if name_is_image(&name, || read_head_from(entry.by_ref()))? {
             entries.push((index, name));
         }
     }

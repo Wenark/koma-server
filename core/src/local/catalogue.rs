@@ -104,7 +104,7 @@ impl LocalSource {
         let pages = tokio::task::spawn_blocking(move || source.get_page_list(&chapter))
             .await
             .map_err(|error| SourceError::Other(error.to_string()))?
-            .map_err(SourceError::Other)?;
+            .map_err(|error| SourceError::Other(error.to_string()))?;
         Ok(pages.into_iter().map(source_page).collect())
     }
 
