@@ -54,7 +54,9 @@ impl<S> SourceRegistry<S> {
     }
 
     pub fn set_extensions_dir(&self, dir: PathBuf) {
-        let _ = self.extensions_dir.set(dir);
+        if self.extensions_dir.set(dir).is_err() {
+            eprintln!("Warning: extensions dir already registered, keeping the original");
+        }
     }
 
     #[must_use]
@@ -63,7 +65,9 @@ impl<S> SourceRegistry<S> {
     }
 
     pub fn set_config(&self, config: Arc<ServerConfig>) {
-        let _ = self.config.set(config);
+        if self.config.set(config).is_err() {
+            eprintln!("Warning: config already registered, keeping the original");
+        }
     }
 
     #[must_use]
@@ -72,7 +76,9 @@ impl<S> SourceRegistry<S> {
     }
 
     pub fn set_host_client(&self, client: HostClient) {
-        let _ = self.host_client.set(client);
+        if self.host_client.set(client).is_err() {
+            eprintln!("Warning: host client already registered, keeping the original");
+        }
     }
 
     #[must_use]

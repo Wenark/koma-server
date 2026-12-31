@@ -283,7 +283,9 @@ impl ServerConfig {
     }
 
     pub fn on_change(&self, listener: impl Fn(&Self, &str) + Send + Sync + 'static) {
-        let _ = self.listener.set(Box::new(listener));
+        if self.listener.set(Box::new(listener)).is_err() {
+            eprintln!("Warning: configuration listener already registered, keeping the original");
+        }
     }
 
     fn publish(&self, next: ConfigSnapshot) {

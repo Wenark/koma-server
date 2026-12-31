@@ -229,7 +229,11 @@ impl BackupImporter {
     }
 
     pub fn attach_user_settings_listener(&self, listener: Arc<dyn Fn(i32) + Send + Sync>) {
-        let _ = self.on_user_settings_restored.set(listener);
+        if self.on_user_settings_restored.set(listener).is_err() {
+            eprintln!(
+                "Warning: user settings restore listener already registered, keeping the original"
+            );
+        }
     }
 
     fn actor(&self) -> &Actor {

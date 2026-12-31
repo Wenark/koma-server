@@ -284,7 +284,9 @@ impl Updater {
     }
 
     pub fn attach_sync_runtime(&self, sync: Arc<SyncRuntime>) {
-        let _ = self.inner.sync_runtime.set(sync);
+        if self.inner.sync_runtime.set(sync).is_err() {
+            eprintln!("Warning: sync runtime already registered, keeping the original");
+        }
     }
 
     pub fn shutdown(&self) {
