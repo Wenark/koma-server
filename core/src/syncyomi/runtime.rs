@@ -9,7 +9,8 @@ use tokio::time::Instant;
 use crate::backup::handlers::{category, manga, source};
 use crate::backup::{
     Backup, BackupCategory, BackupChapter, BackupDeletedItem, BackupFlags, BackupImporter,
-    BackupManga, BackupRestoreState, BackupSource, SyncRestoreMode, clear_syncing_flags,
+    BackupManga, BackupRestoreState, BackupSource, RestoreOptions, SyncRestoreMode,
+    clear_syncing_flags,
 };
 use crate::db::{Connection, DbPool, in_scope};
 use crate::graphql::api_track::SyncStates;
@@ -86,6 +87,19 @@ pub struct SyncRuntime {
     inner: Arc<SyncInner>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SyncTiming {
+    pub retry_base_delay: Duration,
+    pub full_sync_interval: Duration,
+}
+
+#[derive(Clone, Copy)]
+struct SyncSession<'a> {
+    conn: &'a Connection,
+    options: RestoreOptions,
+    start_ms: i64,
+}
+
 impl SyncRuntime {
     pub fn new(
         db: DbPool,
@@ -102,15 +116,13 @@ impl SyncRuntime {
             trackers,
             prefs,
             scope,
-            DEFAULT_RETRY_BASE,
-            FULL_SYNC_INTERVAL,
+            SyncTiming {
+                retry_base_delay: DEFAULT_RETRY_BASE,
+                full_sync_interval: FULL_SYNC_INTERVAL,
+            },
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "configures runtime dependencies and test timing overrides"
-    )]
     pub fn with_timing(
         db: DbPool,
         http: reqwest::Client,
@@ -118,8 +130,7 @@ impl SyncRuntime {
         trackers: Arc<Trackers>,
         prefs: Arc<SyncPrefsStore>,
         scope: &TaskScope,
-        retry_base_delay: Duration,
-        full_sync_interval: Duration,
+        timing: SyncTiming,
     ) -> Self {
         let child_scope = scope.child();
         let inner = Arc::new_cyclic(|weak| {
@@ -144,8 +155,8 @@ impl SyncRuntime {
                 user_mutexes: Mutex::new(HashMap::new()),
                 scheduler_tx: Mutex::new(None),
                 scope: child_scope,
-                retry_base_delay,
-                full_sync_interval,
+                retry_base_delay: timing.retry_base_delay,
+                full_sync_interval: timing.full_sync_interval,
             }
         });
         Self { inner }
@@ -578,22 +589,18 @@ impl SyncRuntime {
         } else {
             SyncRestoreMode::Adopt
         };
-        let start_secs = start_ms / 1000;
-
+        let session = SyncSession {
+            conn,
+            options: RestoreOptions {
+                user_id,
+                flags: config.flags,
+                sync_mode,
+            },
+            start_ms,
+        };
         match protocol {
-            ProbedProtocol::V2(caps) => {
-                self.execute_v2(
-                    conn, user_id, config, identity, &caps, converge, sync_mode, start_ms,
-                    start_secs,
-                )
-                .await
-            }
-            ProbedProtocol::V1 => {
-                self.execute_v1(
-                    conn, user_id, config, identity, converge, sync_mode, start_ms, start_secs,
-                )
-                .await
-            }
+            ProbedProtocol::V2(caps) => self.execute_v2(session, identity, &caps).await,
+            ProbedProtocol::V1 => self.execute_v1(session, identity).await,
         }
     }
 
@@ -662,41 +669,43 @@ impl SyncRuntime {
         })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "orchestrates v2 deletion submission, merge, restore, and cursor commit"
-    )]
     async fn execute_v2(
         &self,
-        conn: &Connection,
-        user_id: i32,
-        config: &UserSyncConfig,
+        session: SyncSession<'_>,
         identity: &ClientIdentity<'_>,
         caps: &Capabilities,
-        converge: bool,
-        sync_mode: SyncRestoreMode,
-        start_ms: i64,
-        start_secs: i64,
     ) -> Result<(), Error> {
-        self.submit_v2_deletions(user_id, config.flags, identity, caps)
+        let SyncSession {
+            conn,
+            options,
+            start_ms,
+        } = session;
+        let RestoreOptions {
+            user_id,
+            flags,
+            sync_mode,
+        } = options;
+        let converge = sync_mode == SyncRestoreMode::Converge;
+
+        self.submit_v2_deletions(user_id, flags, identity, caps)
             .await?;
 
         let cursor = self.inner.prefs.sync_cursor(user_id);
         let full = converge || self.needs_full_sync_v2(user_id, start_ms);
-        let mut upload_flags = config.flags;
-        if !caps.should_upload_tracking(config.flags) {
+        let mut upload_flags = flags;
+        if !caps.should_upload_tracking(flags) {
             upload_flags.include_tracking = false;
         }
-        let local_backup = self
+        let mut local_backup = self
             .build_local_backup(conn, user_id, upload_flags, full, start_ms)
             .await?;
 
-        let deleted_categories = if config.flags.include_categories {
+        let deleted_categories = if flags.include_categories {
             self.inner.prefs.pending_deleted_categories(user_id)
         } else {
             Vec::new()
         };
-        let known_fields = caps.known_fields_header(config.flags);
+        let known_fields = caps.known_fields_header(flags);
         let tracker_ids: Vec<i32> = self
             .inner
             .trackers
@@ -704,7 +713,7 @@ impl SyncRuntime {
             .iter()
             .map(|tracker| tracker.id())
             .collect();
-        let known_trackers = caps.known_trackers_header(config.flags, &tracker_ids);
+        let known_trackers = caps.known_trackers_header(flags, &tracker_ids);
 
         let merge_options = MergeV2Options {
             cursor,
@@ -719,27 +728,18 @@ impl SyncRuntime {
                 user_id,
                 identity,
                 caps,
-                &local_backup,
+                &mut local_backup,
                 &merge_options,
                 start_ms,
             )
             .await?;
 
         if reply.changed || !reply.backup.deletions.is_empty() {
-            apply_deletions(conn, user_id, &reply.backup.deletions, config.flags).await?;
-            self.restore_remote(
-                conn,
-                user_id,
-                &local_backup,
-                &reply.backup,
-                config.flags,
-                sync_mode,
-                converge,
-                start_ms,
-            )
-            .await?;
+            apply_deletions(conn, user_id, &reply.backup.deletions, flags).await?;
+            self.restore_remote(session, local_backup, reply.backup)
+                .await?;
             let remaining_unlinks = self.inner.prefs.pending_tracker_unlinks(user_id);
-            if config.flags.include_tracking && !remaining_unlinks.is_empty() {
+            if flags.include_tracking && !remaining_unlinks.is_empty() {
                 reapply_pending_tracker_unlinks(conn, user_id, &remaining_unlinks).await?;
             }
         }
@@ -752,7 +752,7 @@ impl SyncRuntime {
                 full_sync_start_ms: full.then_some(start_ms),
                 sent_deleted_categories: &deleted_categories,
                 now_ms: now_epoch_millis(),
-                pushed_at_secs: start_secs,
+                pushed_at_secs: start_ms / 1000,
                 mark_schema: converge,
             },
         )
@@ -825,7 +825,7 @@ impl SyncRuntime {
         user_id: i32,
         identity: &ClientIdentity<'_>,
         caps: &Capabilities,
-        local_backup: &Backup,
+        local_backup: &mut Backup,
         options: &MergeV2Options<'_>,
         start_ms: i64,
     ) -> Result<MergeV2Reply, Error> {
@@ -849,12 +849,12 @@ impl SyncRuntime {
         &self,
         user_id: i32,
         identity: &ClientIdentity<'_>,
-        local_backup: &Backup,
+        local_backup: &mut Backup,
         base_options: &MergeV2Options<'_>,
         parts: u32,
         start_ms: i64,
     ) -> Result<Option<MergeV2Reply>, Error> {
-        let buckets = partition_mangas(&local_backup.backup_manga, parts);
+        let buckets = partition_mangas(&mut local_backup.backup_manga, parts);
         let mut min_cursor: Option<i64> = None;
         let mut any_changed = false;
         let mut any_full_requested = false;
@@ -863,18 +863,16 @@ impl SyncRuntime {
         let mut merged_sources = Vec::new();
         let mut merged_deletions = Vec::new();
 
-        for (index, bucket) in buckets.into_iter().enumerate() {
+        let mut part_backup = Backup {
+            backup_categories: std::mem::take(&mut local_backup.backup_categories),
+            backup_sources: std::mem::take(&mut local_backup.backup_sources),
+            ..Backup::default()
+        };
+        for (index, mut bucket) in buckets.into_iter().enumerate() {
             let part_index = u32::try_from(index).unwrap_or(0);
-            let part_backup = Backup {
-                backup_manga: bucket,
-                backup_categories: local_backup.backup_categories.clone(),
-                backup_sources: if part_index == 0 {
-                    local_backup.backup_sources.clone()
-                } else {
-                    Vec::new()
-                },
-                ..Backup::default()
-            };
+            part_backup
+                .backup_manga
+                .extend(bucket.iter_mut().map(|slot| std::mem::take(*slot)));
             let options = MergeV2Options {
                 full: true,
                 part: Some((part_index, parts)),
@@ -883,9 +881,18 @@ impl SyncRuntime {
             let reply = self
                 .send_v2_merge_request(user_id, identity, &options, &part_backup, start_ms)
                 .await?;
+            for (slot, manga) in bucket.into_iter().zip(part_backup.backup_manga.drain(..)) {
+                *slot = manga;
+            }
+            if part_index == 0 {
+                local_backup.backup_sources = std::mem::take(&mut part_backup.backup_sources);
+            }
             let expected = format!("{part_index}/{parts}");
             match reply.part.as_deref() {
-                None if part_index == 0 => return Ok(None),
+                None if part_index == 0 => {
+                    local_backup.backup_categories = part_backup.backup_categories;
+                    return Ok(None);
+                }
                 Some(actual) if actual == expected => {}
                 actual => {
                     return Err(Error::Failed(format!(
@@ -903,6 +910,7 @@ impl SyncRuntime {
             merged_deletions.extend(reply.backup.deletions);
         }
 
+        local_backup.backup_categories = part_backup.backup_categories;
         Ok(Some(MergeV2Reply {
             backup: Backup {
                 backup_manga: merged_mangas,
@@ -940,30 +948,64 @@ impl SyncRuntime {
         merge_v2_reply(response.status, &response.headers, &response.body)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "orchestrates v1 pull, merge, 412 retry, first-sync parity, and restore"
-    )]
     async fn execute_v1(
         &self,
-        conn: &Connection,
-        user_id: i32,
-        config: &UserSyncConfig,
+        session: SyncSession<'_>,
         identity: &ClientIdentity<'_>,
-        converge: bool,
-        sync_mode: SyncRestoreMode,
-        start_ms: i64,
-        start_secs: i64,
     ) -> Result<(), Error> {
+        let SyncSession {
+            conn,
+            options,
+            start_ms,
+        } = session;
+        let RestoreOptions {
+            user_id,
+            flags,
+            sync_mode,
+        } = options;
+        let converge = sync_mode == SyncRestoreMode::Converge;
+
         let local_backup = self
-            .build_local_backup(conn, user_id, config.flags, true, start_ms)
+            .build_local_backup(conn, user_id, flags, true, start_ms)
             .await?;
         let last_sync_ms = self.inner.prefs.last_sync_timestamp_ms(user_id);
-        let mut current_etag = self.inner.prefs.last_etag(user_id);
+        let (new_etag, merged_backup) = self
+            .merge_and_push_v1(session, identity, &local_backup, last_sync_ms)
+            .await?;
 
-        let mut merged_backup: Option<Backup> = None;
-        let mut changed = false;
-        let mut new_etag: Option<String> = None;
+        if let Some(remote_backup) = merged_backup {
+            if remote_backup.backup_manga.is_empty()
+                && remote_backup.backup_categories.is_empty()
+                && remote_backup.backup_sources.is_empty()
+            {
+                return Err(Error::Failed("No data found on remote server.".to_owned()));
+            }
+            let library_empty = is_library_empty(conn, user_id).await?;
+            if last_sync_ms != 0 || library_empty {
+                self.restore_remote(session, local_backup, remote_backup)
+                    .await?;
+            }
+        }
+
+        self.inner.prefs.commit_v1_success(
+            user_id,
+            Some(&new_etag),
+            now_epoch_millis(),
+            start_ms / 1000,
+            converge,
+        )
+    }
+
+    async fn merge_and_push_v1(
+        &self,
+        session: SyncSession<'_>,
+        identity: &ClientIdentity<'_>,
+        local_backup: &Backup,
+        last_sync_ms: i64,
+    ) -> Result<(String, Option<Backup>), Error> {
+        let user_id = session.options.user_id;
+        let start_ms = session.start_ms;
+        let mut current_etag = self.inner.prefs.last_etag(user_id);
 
         for attempt in 0..MAX_V1_CONFLICT_ATTEMPTS {
             self.set_state(
@@ -980,19 +1022,19 @@ impl SyncRuntime {
                 &pull_resp.body,
             )?;
 
-            let (upload_backup, upload_etag, has_remote) = match pulled {
+            let (upload_backup, upload_etag) = match pulled {
                 Pull::Remote(etag, remote) => {
                     self.set_state(user_id, status_running(SyncState::Merging, start_ms, None));
                     let merged = merge_sync_data(
-                        Some(&local_backup),
+                        Some(local_backup),
                         Some(&remote),
                         last_sync_ms,
-                        config.flags.include_chapters,
+                        session.options.flags.include_chapters,
                     );
-                    (merged, etag, true)
+                    (Some(merged), etag)
                 }
-                Pull::NotModified(etag) => (local_backup.clone(), etag, false),
-                Pull::Missing | Pull::Invalid => (local_backup.clone(), String::new(), false),
+                Pull::NotModified(etag) => (None, etag),
+                Pull::Missing | Pull::Invalid => (None, String::new()),
             };
 
             self.set_state(
@@ -1000,14 +1042,17 @@ impl SyncRuntime {
                 status_running(SyncState::Uploading, start_ms, None),
             );
             let push_resp = self
-                .send_with_retry(|| push_v1(identity, &upload_etag, &upload_backup))
+                .send_with_retry(|| {
+                    push_v1(
+                        identity,
+                        &upload_etag,
+                        upload_backup.as_ref().unwrap_or(local_backup),
+                    )
+                })
                 .await?;
             match push_v1_reply(push_resp.status, &push_resp.headers, &push_resp.body)? {
                 PushV1Outcome::Accepted(accepted_etag) => {
-                    merged_backup = Some(upload_backup);
-                    changed = has_remote;
-                    new_etag = Some(accepted_etag);
-                    break;
+                    return Ok((accepted_etag, upload_backup));
                 }
                 PushV1Outcome::PreconditionFailed => {
                     current_etag.clear();
@@ -1020,60 +1065,35 @@ impl SyncRuntime {
             }
         }
 
-        let Some(remote_backup) = merged_backup else {
-            return Err(Error::Failed("Failed to push sync data".to_owned()));
-        };
-
-        if changed {
-            if remote_backup.backup_manga.is_empty()
-                && remote_backup.backup_categories.is_empty()
-                && remote_backup.backup_sources.is_empty()
-            {
-                return Err(Error::Failed("No data found on remote server.".to_owned()));
-            }
-            let library_empty = is_library_empty(conn, user_id).await?;
-            if last_sync_ms != 0 || library_empty {
-                self.restore_remote(
-                    conn,
-                    user_id,
-                    &local_backup,
-                    &remote_backup,
-                    config.flags,
-                    sync_mode,
-                    converge,
-                    start_ms,
-                )
-                .await?;
-            }
-        }
-
-        self.inner.prefs.commit_v1_success(
-            user_id,
-            new_etag.as_deref(),
-            now_epoch_millis(),
-            start_secs,
-            converge,
-        )
+        Err(Error::Failed("Failed to push sync data".to_owned()))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "filters remote diff, deletes absent categories, and executes backup restore"
-    )]
     async fn restore_remote(
         &self,
-        conn: &Connection,
-        user_id: i32,
-        local_backup: &Backup,
-        remote_backup: &Backup,
-        flags: BackupFlags,
-        sync_mode: SyncRestoreMode,
-        converge: bool,
-        start_ms: i64,
+        session: SyncSession<'_>,
+        local_backup: Backup,
+        remote_backup: Backup,
     ) -> Result<(), Error> {
+        let SyncSession {
+            conn,
+            options,
+            start_ms,
+        } = session;
+        let RestoreOptions {
+            user_id,
+            flags,
+            sync_mode,
+        } = options;
+        let converge = sync_mode == SyncRestoreMode::Converge;
         let (filtered_favorites, non_favorites) = if flags.include_manga {
-            filter_favorites_and_non_favorites(conn, user_id, remote_backup, flags, converge)
-                .await?
+            filter_favorites_and_non_favorites(
+                conn,
+                user_id,
+                remote_backup.backup_manga,
+                flags,
+                converge,
+            )
+            .await?
         } else {
             (Vec::new(), Vec::new())
         };
@@ -1082,11 +1102,6 @@ impl SyncRuntime {
         }
         clear_syncing_flags(conn, user_id).await?;
 
-        let merged_sources = if remote_backup.backup_sources.is_empty() {
-            local_backup.backup_sources.clone()
-        } else {
-            remote_backup.backup_sources.clone()
-        };
         let has_manga_changes = !filtered_favorites.is_empty();
         let has_category_changes = flags.include_categories
             && remote_backup.backup_categories != local_backup.backup_categories;
@@ -1108,8 +1123,12 @@ impl SyncRuntime {
 
         let restore_payload = Backup {
             backup_manga: filtered_favorites,
-            backup_categories: remote_backup.backup_categories.clone(),
-            backup_sources: merged_sources,
+            backup_categories: remote_backup.backup_categories,
+            backup_sources: if remote_backup.backup_sources.is_empty() {
+                local_backup.backup_sources
+            } else {
+                remote_backup.backup_sources
+            },
             meta: Vec::new(),
             server_settings: None,
             user_settings: None,
@@ -1125,11 +1144,9 @@ impl SyncRuntime {
             .backup
             .restore_backup(
                 conn,
-                user_id,
+                options,
                 &restore_id,
                 &restore_payload,
-                flags,
-                sync_mode,
                 Some(self.inner.trackers.as_ref()),
                 None,
             )
@@ -1244,15 +1261,15 @@ fn now_epoch_seconds() -> i64 {
     now_epoch_millis() / 1000
 }
 
-fn partition_mangas(mangas: &[BackupManga], parts: u32) -> Vec<Vec<BackupManga>> {
+fn partition_mangas(mangas: &mut [BackupManga], parts: u32) -> Vec<Vec<&mut BackupManga>> {
     let count = usize::try_from(parts.max(1)).unwrap_or(1);
-    let mut buckets: Vec<Vec<BackupManga>> = (0..count).map(|_| Vec::new()).collect();
+    let mut buckets: Vec<Vec<&mut BackupManga>> = (0..count).map(|_| Vec::new()).collect();
     for manga in mangas {
         let source_id = manga.source.unwrap_or(0);
         let url = manga.url.as_deref().unwrap_or("");
         let bucket_idx = usize::try_from(part_for_manga(source_id, url, parts)).unwrap_or(0);
         if let Some(bucket) = buckets.get_mut(bucket_idx) {
-            bucket.push(manga.clone());
+            bucket.push(manga);
         }
     }
     buckets
@@ -1392,21 +1409,21 @@ async fn is_library_empty(conn: &Connection, user_id: i32) -> Result<bool, Error
 async fn filter_favorites_and_non_favorites(
     conn: &Connection,
     user_id: i32,
-    backup: &Backup,
+    mangas: Vec<BackupManga>,
     flags: BackupFlags,
     restore_all: bool,
 ) -> Result<(Vec<BackupManga>, Vec<BackupManga>), Error> {
     let mut favorites = Vec::new();
     let mut non_favorites = Vec::new();
 
-    for remote in &backup.backup_manga {
+    for remote in mangas {
         let favorite = remote.favorite.unwrap_or(true);
         if !favorite {
-            non_favorites.push(remote.clone());
+            non_favorites.push(remote);
             continue;
         }
         if restore_all {
-            favorites.push(remote.clone());
+            favorites.push(remote);
             continue;
         }
         let local_id = find_manga_id(
@@ -1417,10 +1434,10 @@ async fn filter_favorites_and_non_favorites(
         .await?;
         let needs_restore = match local_id {
             None => true,
-            Some(manga_id) => is_manga_different(conn, user_id, manga_id, remote, flags).await?,
+            Some(manga_id) => is_manga_different(conn, user_id, manga_id, &remote, flags).await?,
         };
         if needs_restore {
-            favorites.push(remote.clone());
+            favorites.push(remote);
         }
     }
     Ok((favorites, non_favorites))

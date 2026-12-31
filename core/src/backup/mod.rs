@@ -14,7 +14,9 @@ pub mod validator;
 
 pub use export::{cleanup_automated_backups, create_backup, create_backup_bytes};
 pub use flags::{BackupFlags, SyncRestoreMode};
-pub use import::{BackupImporter, BackupRestoreState, clear_syncing_flags, perform_restore};
+pub use import::{
+    BackupImporter, BackupRestoreState, RestoreOptions, clear_syncing_flags, perform_restore,
+};
 pub use models::*;
 pub use validator::{ValidationResult, validate_backup, validate_bytes};
 

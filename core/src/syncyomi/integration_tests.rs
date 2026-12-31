@@ -83,8 +83,10 @@ async fn setup_runtime(
         trackers,
         prefs,
         &scope,
-        retry_base,
-        full_sync_interval,
+        crate::syncyomi::runtime::SyncTiming {
+            retry_base_delay: retry_base,
+            full_sync_interval,
+        },
     ));
     (dir, db, backup, runtime, scope)
 }

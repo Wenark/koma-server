@@ -8,8 +8,8 @@ use turso::Value;
 
 use crate::backup::{
     Backup, BackupCategory, BackupChapter, BackupFlags, BackupHistory, BackupImporter, BackupManga,
-    BackupRestoreState, BackupSource, SyncRestoreMode, create_backup_bytes, decode, encode,
-    perform_restore,
+    BackupRestoreState, BackupSource, RestoreOptions, SyncRestoreMode, create_backup_bytes, decode,
+    encode, perform_restore,
 };
 use crate::db::{Connection, connect, open};
 use tokio_util::sync::CancellationToken;
@@ -386,11 +386,13 @@ async fn importer_actor_bounded_history_and_cancellation() {
             let started = importer
                 .start_restore_bytes(
                     connect(&db).await.unwrap(),
-                    1,
+                    RestoreOptions {
+                        user_id: 1,
+                        flags: BackupFlags::default(),
+                        sync_mode: SyncRestoreMode::None,
+                    },
                     id.clone(),
                     empty_bytes.clone(),
-                    BackupFlags::default(),
-                    SyncRestoreMode::None,
                     None,
                     None,
                 )
@@ -428,11 +430,13 @@ async fn importer_actor_bounded_history_and_cancellation() {
         let started = cancel_importer
             .start_restore_bytes(
                 connect(&cancel_db).await.unwrap(),
-                1,
+                RestoreOptions {
+                    user_id: 1,
+                    flags: BackupFlags::default(),
+                    sync_mode: SyncRestoreMode::None,
+                },
                 "cancel-job".to_owned(),
                 big,
-                BackupFlags::default(),
-                SyncRestoreMode::None,
                 None,
                 None,
             )
@@ -480,11 +484,13 @@ async fn shutdown_scope_cancels_and_drains_active_restore() {
     let started = importer
         .start_restore_bytes(
             connect(&db).await.unwrap(),
-            1,
+            RestoreOptions {
+                user_id: 1,
+                flags,
+                sync_mode: SyncRestoreMode::None,
+            },
             "shutdown-restore".to_owned(),
             backup,
-            flags,
-            SyncRestoreMode::None,
             None,
             None,
         )
