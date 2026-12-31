@@ -287,7 +287,7 @@ pub(crate) async fn run_ws_session<Q, M, S>(
                     .await;
                     break;
                 }
-                _ = &mut writer.0 => break,
+                _ = &mut writer.0 => return,
                 _ = idle_check.tick() => {
                     if last_activity.elapsed() >= IDLE_PONG_TIMEOUT {
                         break;
@@ -335,7 +335,7 @@ where
             false
         }
         "pong" => false,
-        "subscribe" | "start" => handle_subscribe(session, msg),
+        "subscribe" | "start" => handle_subscribe(session, msg).await,
         "connection_terminate" => true,
         _ => {
             if let Some(id) = msg.id.as_deref() {
@@ -394,7 +394,57 @@ async fn handle_connection_init<Q, M, S>(
     }
 }
 
-fn handle_subscribe<Q, M, S>(session: &mut SessionContext<Q, M, S>, msg: ClientMessage) -> bool
+async fn run_operation<Q, M, S>(
+    schema: async_graphql::Schema<Q, M, S>,
+    request: Request,
+    tx: mpsc::Sender<OutboundEvent>,
+    data_type: &'static str,
+    op_id: String,
+    operations: Arc<StdMutex<HashMap<String, (u64, AbortHandle)>>>,
+    generation: u64,
+) where
+    Q: ObjectType + 'static,
+    M: ObjectType + 'static,
+    S: SubscriptionType + 'static,
+{
+    let _cleanup = OpCleanupGuard {
+        operations,
+        id: op_id.clone(),
+        generation,
+    };
+    let mut stream = schema.execute_stream(request);
+    while let Some(response) = stream.next().await {
+        let encoded = if response.errors.is_empty() {
+            serde_json::to_string(&NextFrame {
+                kind: data_type,
+                id: &op_id,
+                payload: &response,
+            })
+        } else {
+            serde_json::to_string(&ErrorFrame {
+                kind: "error",
+                id: &op_id,
+                payload: HttpErrors(&response.errors),
+            })
+        };
+        if let Ok(json) = encoded
+            && tx.send(OutboundEvent::Text(json)).await.is_err()
+        {
+            return;
+        }
+    }
+    if let Ok(json) = serde_json::to_string(&EmptyIdFrame {
+        kind: "complete",
+        id: &op_id,
+    }) {
+        let _ = tx.send(OutboundEvent::Text(json)).await;
+    }
+}
+
+async fn handle_subscribe<Q, M, S>(
+    session: &mut SessionContext<Q, M, S>,
+    msg: ClientMessage,
+) -> bool
 where
     Q: ObjectType + 'static,
     M: ObjectType + 'static,
@@ -415,19 +465,27 @@ where
         return false;
     };
 
-    let Ok(mut ops) = session.operations.lock() else {
-        return false;
+    let (duplicate, full) = {
+        let Ok(ops) = session.operations.lock() else {
+            return false;
+        };
+        (
+            ops.contains_key(&id),
+            ops.len() >= MAX_OPERATIONS_PER_SESSION,
+        )
     };
-    if ops.contains_key(&id) {
-        drop(ops);
-        let _ = session.tx.try_send(OutboundEvent::Close(
-            4409,
-            format!("Subscriber for {id} already exists"),
-        ));
+    if duplicate {
+        let _ = tokio::time::timeout(
+            Duration::from_millis(200),
+            session.tx.send(OutboundEvent::Close(
+                4409,
+                format!("Subscriber for {id} already exists"),
+            )),
+        )
+        .await;
         return true;
     }
-    if ops.len() >= MAX_OPERATIONS_PER_SESSION {
-        drop(ops);
+    if full {
         session.send_empty_id("error", &id);
         return false;
     }
@@ -447,42 +505,15 @@ where
     session.next_generation = session.next_generation.wrapping_add(1);
     let generation = session.next_generation;
 
-    let handle = tokio::spawn(async move {
-        let _cleanup = OpCleanupGuard {
-            operations,
-            id: op_id.clone(),
-            generation,
-        };
-        let mut stream = schema.execute_stream(request);
-        while let Some(response) = stream.next().await {
-            let encoded = if response.errors.is_empty() {
-                serde_json::to_string(&NextFrame {
-                    kind: data_type,
-                    id: &op_id,
-                    payload: &response,
-                })
-            } else {
-                serde_json::to_string(&ErrorFrame {
-                    kind: "error",
-                    id: &op_id,
-                    payload: HttpErrors(&response.errors),
-                })
-            };
-            if let Ok(json) = encoded
-                && tx.send(OutboundEvent::Text(json)).await.is_err()
-            {
-                return;
-            }
-        }
-        if let Ok(json) = serde_json::to_string(&EmptyIdFrame {
-            kind: "complete",
-            id: &op_id,
-        }) {
-            let _ = tx.send(OutboundEvent::Text(json)).await;
-        }
-    });
+    let handle = tokio::spawn(run_operation(
+        schema, request, tx, data_type, op_id, operations, generation,
+    ));
 
-    ops.insert(id, (generation, handle.abort_handle()));
+    if let Ok(mut ops) = session.operations.lock() {
+        ops.insert(id, (generation, handle.abort_handle()));
+    } else {
+        handle.abort();
+    }
     false
 }
 
