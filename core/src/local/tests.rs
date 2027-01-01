@@ -44,7 +44,7 @@ fn normalized(root: &Path, value: &Path) -> String {
 fn fresh_root(tag: &str) -> PathBuf {
     let root =
         std::env::temp_dir().join(format!("suwayomi-local-test-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
     let local = root.join("local");
     copy_dir(Path::new(LIBRARY), &local);
     let mut paths = Vec::new();
@@ -62,7 +62,7 @@ fn fresh_root(tag: &str) -> PathBuf {
 fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
+        assert!(write!(out, "{byte:02x}").is_ok());
     }
     out
 }
@@ -177,7 +177,7 @@ fn search_matches_original() {
         for (manga, expected) in page.mangas.iter().zip(case.mangas) {
             assert_manga(manga, expected, &local);
         }
-        let _ = fs::remove_dir_all(root);
+        crate::remove_test_dir(root);
     }
 }
 

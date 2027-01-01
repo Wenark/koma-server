@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -56,8 +57,7 @@ impl TestMutation {
 
     async fn upload_test(&self, ctx: &Context<'_>, file: Upload) -> async_graphql::Result<String> {
         tokio::task::yield_now().await;
-        let gql_ctx = gql_context(ctx)?;
-        let stored_path = gql_ctx.uploads.get("0")?;
+        let stored_path = gql_context(ctx)?.uploads.get("0")?;
         assert!(stored_path.is_some());
         let upload_val = file.value(ctx)?;
         let content = String::from_utf8_lossy(&upload_val.content);
@@ -85,13 +85,13 @@ async fn test_db() -> Arc<Database> {
 
 fn default_config() -> Arc<ServerConfig> {
     let dir = std::env::temp_dir().join(format!("suwa-cfg-{}", uuid::Uuid::new_v4()));
-    let _ = std::fs::create_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
     Arc::new(ServerConfig::open(&dir, HashMap::new()).unwrap())
 }
 
 fn ui_login_config() -> Arc<ServerConfig> {
     let dir = std::env::temp_dir().join(format!("suwa-cfg-{}", uuid::Uuid::new_v4()));
-    let _ = std::fs::create_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
     let mut props = HashMap::new();
     props.insert(
         "suwayomi.tachidesk.config.server.authMode".to_owned(),
@@ -104,7 +104,7 @@ async fn spawn_router(router: axum::Router) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
+        axum::serve(listener, router).await.unwrap();
     });
     addr
 }
@@ -142,7 +142,7 @@ async fn placeholder_app_schema_router_handles_json_post() {
         .unwrap();
     assert_eq!(resp.status(), 200);
     let body: Value = resp.json().await.unwrap();
-    assert_eq!(body["data"]["__typename"], "Query");
+    body.assert_at("/data/__typename", "Query");
 }
 
 #[tokio::test]
@@ -159,7 +159,7 @@ async fn http_post_json_and_batch_and_invalid_mime() {
         .unwrap();
     assert_eq!(resp.status(), 200);
     let body: Value = resp.json().await.unwrap();
-    assert_eq!(body["data"]["ping"], "pong");
+    body.assert_at("/data/ping", "pong");
 
     let batch_resp = client
         .post(&url)
@@ -172,8 +172,26 @@ async fn http_post_json_and_batch_and_invalid_mime() {
         .unwrap();
     assert_eq!(batch_resp.status(), 200);
     let batch_body: Value = batch_resp.json().await.unwrap();
-    assert_eq!(batch_body[0]["data"]["ping"], "pong");
-    assert_eq!(batch_body[1]["data"]["echo"], "hi");
+    assert_eq!(
+        *batch_body
+            .get(0)
+            .unwrap()
+            .get("data")
+            .unwrap()
+            .get("ping")
+            .unwrap(),
+        "pong"
+    );
+    assert_eq!(
+        *batch_body
+            .get(1)
+            .unwrap()
+            .get("data")
+            .unwrap()
+            .get("echo")
+            .unwrap(),
+        "hi"
+    );
 
     let bad_mime = client
         .post(&url)
@@ -214,7 +232,7 @@ async fn http_get_query_and_playground() {
         .unwrap();
     assert_eq!(query_resp.status(), 200);
     let body: Value = query_resp.json().await.unwrap();
-    assert_eq!(body["data"]["ping"], "pong");
+    body.assert_at("/data/ping", "pong");
 }
 
 #[tokio::test]
@@ -249,7 +267,7 @@ async fn http_multipart_upload_reaches_upload_store_and_cleans_up() {
         .unwrap();
     assert_eq!(resp.status(), 200);
     let json: Value = resp.json().await.unwrap();
-    assert_eq!(json["data"]["uploadTest"], "hello.txt:hello-multipart");
+    json.assert_at("/data/uploadTest", "hello.txt:hello-multipart");
 
     let leftover = std::fs::read_dir(storage.folder()).unwrap().count();
     assert_eq!(leftover, 0);
@@ -315,7 +333,7 @@ async fn http_auth_jwt_header_and_cookie() {
         .json()
         .await
         .unwrap();
-    assert_eq!(unauth["errors"][0]["message"], "Unauthorized");
+    unauth.assert_at("/errors/0/message", "Unauthorized");
 
     let with_header: Value = client
         .post(&url)
@@ -327,7 +345,7 @@ async fn http_auth_jwt_header_and_cookie() {
         .json()
         .await
         .unwrap();
-    assert_eq!(with_header["data"]["meId"], 42);
+    with_header.assert_at("/data/meId", 42);
 
     let with_cookie: Value = client
         .post(&url)
@@ -342,7 +360,7 @@ async fn http_auth_jwt_header_and_cookie() {
         .json()
         .await
         .unwrap();
-    assert_eq!(with_cookie["data"]["meId"], 42);
+    with_cookie.assert_at("/data/meId", 42);
 }
 
 #[tokio::test]
@@ -364,7 +382,7 @@ async fn ws_graphql_transport_ws_handshake_ping_subscribe_complete() {
     .unwrap();
     let ack: Value =
         serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(ack["type"], "connection_ack");
+    assert_eq!(*ack.get("type").unwrap(), "connection_ack");
 
     ws.send(WsMessage::Text(
         json!({ "type": "ping" }).to_string().into(),
@@ -373,7 +391,7 @@ async fn ws_graphql_transport_ws_handshake_ping_subscribe_complete() {
     .unwrap();
     let pong: Value =
         serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(pong["type"], "pong");
+    assert_eq!(*pong.get("type").unwrap(), "pong");
 
     ws.send(WsMessage::Text(
         json!({
@@ -389,19 +407,19 @@ async fn ws_graphql_transport_ws_handshake_ping_subscribe_complete() {
 
     let first: Value =
         serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(first["type"], "next");
-    assert_eq!(first["id"], "sub-1");
-    assert_eq!(first["payload"]["data"]["ticks"], 1);
+    assert_eq!(*first.get("type").unwrap(), "next");
+    assert_eq!(*first.get("id").unwrap(), "sub-1");
+    first.assert_at("/payload/data/ticks", 1);
 
     let second: Value =
         serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(second["type"], "next");
-    assert_eq!(second["payload"]["data"]["ticks"], 2);
+    assert_eq!(*second.get("type").unwrap(), "next");
+    second.assert_at("/payload/data/ticks", 2);
 
     let done: Value =
         serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(done["type"], "complete");
-    assert_eq!(done["id"], "sub-1");
+    assert_eq!(*done.get("type").unwrap(), "complete");
+    assert_eq!(*done.get("id").unwrap(), "sub-1");
 }
 
 #[tokio::test]
@@ -424,11 +442,11 @@ async fn ws_apollo_graphql_ws_init_ack_start_stop() {
 
     let ack: Value =
         serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(ack["type"], "connection_ack");
+    assert_eq!(*ack.get("type").unwrap(), "connection_ack");
 
     let ka: Value =
         serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(ka["type"], "ka");
+    assert_eq!(*ka.get("type").unwrap(), "ka");
 
     ws.send(WsMessage::Text(
         json!({
@@ -516,7 +534,7 @@ async fn ws_reusing_operation_id_after_complete_succeeds() {
     .unwrap();
     let ack: Value =
         serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(ack["type"], "connection_ack");
+    assert_eq!(*ack.get("type").unwrap(), "connection_ack");
 
     for _ in 0..2 {
         ws.send(WsMessage::Text(
@@ -533,14 +551,14 @@ async fn ws_reusing_operation_id_after_complete_succeeds() {
 
         let next_msg = ws.next().await.unwrap().unwrap();
         let next_val: Value = serde_json::from_str(next_msg.to_text().unwrap()).unwrap();
-        assert_eq!(next_val["type"], "next");
-        assert_eq!(next_val["id"], "1");
-        assert_eq!(next_val["payload"]["data"]["ticks"], 1);
+        assert_eq!(*next_val.get("type").unwrap(), "next");
+        assert_eq!(*next_val.get("id").unwrap(), "1");
+        next_val.assert_at("/payload/data/ticks", 1);
 
         let complete_msg = ws.next().await.unwrap().unwrap();
         let complete_val: Value = serde_json::from_str(complete_msg.to_text().unwrap()).unwrap();
-        assert_eq!(complete_val["type"], "complete");
-        assert_eq!(complete_val["id"], "1");
+        assert_eq!(*complete_val.get("type").unwrap(), "complete");
+        assert_eq!(*complete_val.get("id").unwrap(), "1");
     }
 }
 
@@ -631,7 +649,7 @@ async fn ws_session_drop_cancels_active_subscriptions() {
                             ));
                             let rx = cancel_rx.lock().await.take();
                             if let Some(rx) = rx {
-                                let _ = rx.await;
+                                rx.await.unwrap();
                             }
                             task.abort();
                         })
@@ -669,10 +687,10 @@ async fn ws_session_drop_cancels_active_subscriptions() {
     .unwrap();
     let first: Value =
         serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(first["payload"]["data"]["watch"], 1);
+    first.assert_at("/payload/data/watch", 1);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
 
-    let _ = cancel_tx.send(());
+    cancel_tx.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(2), dropped.notified())
         .await
         .expect("subscription stream should drop when session is cancelled");
@@ -757,7 +775,12 @@ async fn ws_closes_with_1001_on_shutdown() {
         WsMessage::Close(Some(close)) => {
             assert_eq!(u16::from(close.code), 1001);
         }
-        other => panic!("expected Close(1001), got {other:?}"),
+        other @ (WsMessage::Text(_)
+        | WsMessage::Binary(_)
+        | WsMessage::Ping(_)
+        | WsMessage::Pong(_)
+        | WsMessage::Close(_)
+        | WsMessage::Frame(_)) => panic!("expected Close(1001), got {other:?}"),
     }
     tokio::time::timeout(Duration::from_secs(2), server)
         .await
@@ -808,7 +831,7 @@ async fn ws_session_does_not_panic_when_writer_exits_first() {
                             assert!(result.is_ok(), "ws session panicked: {result:?}");
                             let done_tx = done_clone.lock().unwrap().take();
                             if let Some(tx) = done_tx {
-                                let _ = tx.send(());
+                                tx.send(()).unwrap();
                             }
                         })
                 }
@@ -885,7 +908,12 @@ async fn http_get_checks_only_the_selected_operation() {
         assert_eq!(response.status(), status);
         if status == 200 {
             assert_eq!(
-                response.json::<Value>().await.unwrap()["data"]["ping"],
+                *response
+                    .json::<Value>()
+                    .await
+                    .unwrap()
+                    .pointer("/data/ping")
+                    .unwrap(),
                 "pong"
             );
         }
@@ -898,7 +926,12 @@ async fn http_get_checks_only_the_selected_operation() {
         .unwrap();
     assert_eq!(response.status(), 200);
     assert_eq!(
-        response.json::<Value>().await.unwrap()["data"]["change"],
+        *response
+            .json::<Value>()
+            .await
+            .unwrap()
+            .pointer("/data/change")
+            .unwrap(),
         "done"
     );
 }

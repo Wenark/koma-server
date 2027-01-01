@@ -334,7 +334,7 @@ pub fn set_preference(
 ) -> Result<Vec<wit::Preference>, wit::SourceError> {
     let source = find(sources, id)?;
     let position = usize::try_from(position)
-        .map_err(|_| wit::SourceError::Other("preference index overflow".to_owned()))?;
+        .map_err(|error| wit::SourceError::Other(format!("preference index overflow: {error}")))?;
     block_on(source.set_preference(position, v3::from_wit_pref_value(value)))
         .map(|prefs| prefs.into_iter().map(v3::to_wit_preference).collect())
         .map_err(v3::to_wit_error)

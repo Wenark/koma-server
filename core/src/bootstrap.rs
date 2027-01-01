@@ -16,9 +16,7 @@ use crate::config::{self, ServerConfig};
 use crate::db;
 use crate::download::{ChapterLayout, DownloadConfig, DownloadQueue};
 use crate::graphql::api_category::ImageCacheDirs;
-use crate::graphql::api_track::{
-    DynTransport, KoreaderSyncRuntime, ReqwestDynTransport, SyncStates,
-};
+use crate::graphql::api_track::{KoreaderSyncRuntime, ReqwestDynTransport, SyncStates};
 use crate::graphql::api_user::info_query::ServerUpdateSource;
 use crate::graphql::api_user::info_webui::WebUiControl;
 use crate::graphql::api_user::user_mutation::JwtSecret;
@@ -93,8 +91,18 @@ impl ShutdownControl {
         self.updater.shutdown();
         self.sync_runtime.shutdown();
         shutdown_prefetch();
-        let _ = tokio::time::timeout(remaining(), self.koreader.flush_and_shutdown()).await;
-        let _ = tokio::time::timeout(remaining(), self.downloads.stop()).await;
+        if tokio::time::timeout(remaining(), self.koreader.flush_and_shutdown())
+            .await
+            .is_err()
+        {
+            eprintln!("KOReader shutdown timed out");
+        }
+        if tokio::time::timeout(remaining(), self.downloads.stop())
+            .await
+            .is_err()
+        {
+            eprintln!("download shutdown timed out");
+        }
         let _ = self.bg.drain(remaining()).await;
     }
 
@@ -595,7 +603,7 @@ impl Services {
         let preferences = TrackerPreferences::new(Arc::new(boot.tracker_store));
         let koreader = Arc::new(KoreaderSyncRuntime::with_scope(
             Arc::clone(&config),
-            Arc::new(ReqwestDynTransport::new(http.clone())) as Arc<dyn DynTransport>,
+            Arc::new(ReqwestDynTransport::new(http.clone())),
             layout.downloads.clone(),
             std::env::consts::OS,
             bg.clone(),
@@ -650,7 +658,7 @@ impl Services {
     }
 
     fn schema(&self) -> AppSchema {
-        let web_ui: Arc<dyn WebUiControl> = Arc::clone(&self.web_ui) as Arc<dyn WebUiControl>;
+        let web_ui: Arc<dyn WebUiControl> = Arc::<WebInterface>::clone(&self.web_ui);
         schema_builder()
             .data(Arc::clone(&self.downloads))
             .data(Arc::clone(&self.updater))
@@ -868,7 +876,7 @@ async fn local_registry<'a>(
     registry
         .set_wasm_webview(
             Arc::clone(browser.http()),
-            Arc::clone(browser) as Arc<_>,
+            Arc::<CdpWebView>::clone(browser),
             Some(layout.cache.join("wasm")),
         )
         .map_err(|error| fail("WASM WebView", error))?;
@@ -963,15 +971,21 @@ pub async fn start(settings: Overrides) -> Result<Running, BootError> {
 }
 
 async fn build_services(settings: Overrides) -> Result<Services, BootError> {
-    let root = config::root_dir(&settings);
-    let (mut migration_prefs, version) = migrations(&root)?;
-    if version < BACKFILL_SAVED {
-        save_backfill(&root, &mut migration_prefs)?;
-    }
-    let config =
-        Arc::new(ServerConfig::open(&root, settings).map_err(|error| fail("server.conf", error))?);
-    let layout = Layout::new(&root, &config);
-    layout.create_dirs()?;
+    let (root, migration_prefs, version, config, layout) = tokio::task::spawn_blocking(move || {
+        let root = config::root_dir(&settings);
+        let (mut migration_prefs, version) = migrations(&root)?;
+        if version < BACKFILL_SAVED {
+            save_backfill(&root, &mut migration_prefs)?;
+        }
+        let config = Arc::new(
+            ServerConfig::open(&root, settings).map_err(|error| fail("server.conf", error))?,
+        );
+        let layout = Layout::new(&root, &config);
+        layout.create_dirs()?;
+        Ok::<_, BootError>((root, migration_prefs, version, config, layout))
+    })
+    .await
+    .map_err(|error| fail("server setup", error))??;
     let browser = webview(&layout, &config)?;
     let tracker_path = layout.settings.join("tracker.xml");
     let jwt_dir = layout.settings.clone();
@@ -1059,12 +1073,13 @@ mod tests {
             source.info().name,
             component.display()
         );
+        drop(source);
     }
 
     #[tokio::test]
     async fn start_builds_one_router_on_the_default_port() {
         let root = std::env::temp_dir().join(format!("suwayomi-boot-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
         let mut settings = Overrides::new();
         settings.insert(
             format!("{}rootDir", config::PREFIX),
@@ -1093,7 +1108,7 @@ mod tests {
     async fn start_moves_old_global_settings_into_user_settings() {
         let root =
             std::env::temp_dir().join(format!("suwayomi-boot-backfill-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
         fs::create_dir_all(&root).unwrap();
         let old = config::REFERENCE.replace(
             "server.kcefEnabled",
@@ -1132,7 +1147,7 @@ mod tests {
                 .join(backfill::USER_SETTINGS_BACKFILL_FILENAME)
                 .exists()
         );
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     #[test]
@@ -1141,7 +1156,7 @@ mod tests {
             "suwayomi-boot-backfill-ckpt-{}",
             std::process::id()
         ));
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
         fs::create_dir_all(&root).unwrap();
         let old = config::REFERENCE.replace(
             "server.kcefEnabled",
@@ -1167,17 +1182,17 @@ mod tests {
             fs::read_to_string(root.join(backfill::USER_SETTINGS_BACKFILL_FILENAME)).unwrap();
         assert_eq!(preserved, saved);
 
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     #[tokio::test]
     async fn start_stores_the_jwt_secret_in_settings() {
         let root = std::env::temp_dir().join(format!("suwayomi-boot-jwt-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
         start(settings_for(&root)).await.unwrap();
         let stored = fs::read_to_string(root.join("settings").join("jwt.xml")).unwrap();
         assert!(stored.contains("<entry key=\"jwt_key\">"));
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     #[tokio::test]
@@ -1188,7 +1203,7 @@ mod tests {
 
         let root =
             std::env::temp_dir().join(format!("suwayomi-boot-layout-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
         let config = Arc::new(ServerConfig::open(&root, settings_for(&root)).unwrap());
         let layout = Layout::new(&root, &config);
         layout.create_dirs().unwrap();
@@ -1236,12 +1251,13 @@ mod tests {
             ))
             .unwrap();
         let response = services.api().oneshot(request).await.unwrap();
+        drop(services);
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
         let text = String::from_utf8_lossy(&bytes).into_owned();
         assert!(text.contains("Missing source 0"), "{text}");
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1251,10 +1267,12 @@ mod tests {
         use axum::http::Request;
         use tower::ServiceExt;
 
+        fn with_browser(services: Services) -> (Arc<CdpWebView>, Running) {
+            (Arc::clone(&services.browser), services.into_running())
+        }
         let root = tempfile::tempdir().unwrap();
-        let services = build_services(settings_for(root.path())).await.unwrap();
-        let browser = Arc::clone(&services.browser);
-        let running = services.into_running();
+        let (browser, running) =
+            with_browser(build_services(settings_for(root.path())).await.unwrap());
         for enabled in [false, true] {
             let query = format!(
                 "mutation {{ setSettings(input: {{ settings: {{ kcefEnabled: {enabled} }} }}) {{ settings {{ kcefEnabled }} }} }}"
@@ -1267,12 +1285,16 @@ mod tests {
             let body = to_bytes(response.into_body(), 65536).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(
-                value["data"]["setSettings"]["settings"]["kcefEnabled"], enabled,
+                *value
+                    .pointer("/data/setSettings/settings/kcefEnabled")
+                    .unwrap(),
+                enabled,
                 "{value}"
             );
             assert_eq!(browser.enabled(), enabled);
         }
         running.shutdown.shutdown(Duration::from_secs(2)).await;
+        drop(running.router);
     }
 
     #[tokio::test]
@@ -1309,26 +1331,28 @@ mod tests {
     async fn running_start_background_and_shutdown_drains_cleanly() {
         let root =
             std::env::temp_dir().join(format!("suwayomi-boot-shutdown-{}", uuid::Uuid::new_v4()));
-        let _ = fs::remove_dir_all(&root);
-        let mut running = start(settings_for(&root)).await.unwrap();
-        running.start_background();
-        let db = Arc::clone(&running.database);
+        crate::remove_test_dir(&root);
+        let (db, shutdown) = {
+            let mut running = start(settings_for(&root)).await.unwrap();
+            running.start_background();
+            (running.database, running.shutdown)
+        };
         tokio::time::timeout(
             Duration::from_secs(5),
-            running.shutdown.shutdown(Duration::from_secs(2)),
+            shutdown.shutdown(Duration::from_secs(2)),
         )
         .await
         .expect("3-phase shutdown should finish promptly");
         let after = db.connection().execute("SELECT 1", ()).await;
         assert!(after.is_err());
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     #[tokio::test]
     async fn open_database_fails_without_creating_turso_when_h2_exists_and_migration_fails() {
         let root =
             std::env::temp_dir().join(format!("suwayomi-boot-h2-fail-{}", uuid::Uuid::new_v4()));
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
         fs::create_dir_all(&root).unwrap();
         let h2 = root.join(H2_FILE);
         fs::write(&h2, b"stub-h2-contents").unwrap();
@@ -1339,14 +1363,14 @@ mod tests {
         assert!(err.to_string().contains("H2 migration"), "{err}");
         assert!(!root.join(DATABASE_FILE).exists());
         assert_eq!(fs::read(&h2).unwrap(), b"stub-h2-contents");
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     #[test]
     fn find_installed_h2_jar_checks_bin_subdir_and_standalone_h2() {
         let root =
             std::env::temp_dir().join(format!("suwayomi-boot-jar-bin-{}", uuid::Uuid::new_v4()));
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let h2_jar = bin.join("h2-2.4.240.jar");
@@ -1356,7 +1380,7 @@ mod tests {
         let server_jar = bin.join("Suwayomi-Server.jar");
         fs::write(&server_jar, b"").unwrap();
         assert_eq!(find_installed_h2_jar(&root), Some(server_jar));
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     fn config_with(name: &str, pairs: &[(&str, &str)]) -> (PathBuf, ServerConfig) {
@@ -1392,14 +1416,14 @@ mod tests {
     fn browser_launch_disabled_returns_none() {
         let (root, cfg) = config_with("disabled", &[("initialOpenInBrowserEnabled", "false")]);
         assert_eq!(browser_launch(&cfg), None);
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     #[test]
     fn browser_launch_webui_disabled_returns_none() {
         let (root, cfg) = config_with("webui-off", &[("webUIEnabled", "false")]);
         assert_eq!(browser_launch(&cfg), None);
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     #[test]
@@ -1409,7 +1433,7 @@ mod tests {
             browser_launch(&cfg),
             Some(BrowserLaunch::Browser("http://127.0.0.1:4567".to_owned()))
         );
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
 
         let (root_custom, cfg_custom) =
             config_with("custom-ip", &[("ip", "192.168.1.10"), ("port", "8080")]);
@@ -1419,7 +1443,7 @@ mod tests {
                 "http://192.168.1.10:8080".to_owned()
             ))
         );
-        let _ = fs::remove_dir_all(&root_custom);
+        crate::remove_test_dir(&root_custom);
     }
 
     #[test]
@@ -1431,7 +1455,7 @@ mod tests {
                 "http://127.0.0.1:4567/manga/".to_owned()
             ))
         );
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     #[test]
@@ -1450,6 +1474,6 @@ mod tests {
                 url: "http://127.0.0.1:4567".to_owned(),
             })
         );
-        let _ = fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 }

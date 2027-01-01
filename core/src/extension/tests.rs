@@ -96,13 +96,13 @@ fn store_and_index_conversions_match_the_original() {
         "store": store_json(&store),
         "extensions": infos.iter().map(info_json).collect::<Vec<_>>(),
     });
-    assert_eq!(actual, expected["store_basic"]);
+    assert_eq!(actual, *expected.get("store_basic").unwrap());
 
     let bare = decode_store(STORE_NO_LIST.as_bytes()).unwrap();
     let bare_store = bare.to_extension_store(STORE_INDEX);
     assert_eq!(
         json!({ "store": store_json(&bare_store) }),
-        expected["store_no_list"]
+        *expected.get("store_no_list").unwrap()
     );
 
     let repo = decode_legacy_repo(REPO_PLAIN.as_bytes()).unwrap();
@@ -118,24 +118,24 @@ fn store_and_index_conversions_match_the_original() {
             "baseUrl": LEGACY_BASE,
             "extensions": legacy_infos,
         }),
-        expected["legacy_index"]
+        *expected.get("legacy_index").unwrap()
     );
     assert_eq!(
         json!({ "store": store_json(&repo_store) }),
-        expected["repo_plain"]
+        *expected.get("repo_plain").unwrap()
     );
 
     let short = decode_legacy_repo(REPO_SHORT.as_bytes()).unwrap();
     assert_eq!(
         json!({ "store": store_json(&short.to_extension_store("https://old.test/repo.json")) }),
-        expected["repo_short"]
+        *expected.get("repo_short").unwrap()
     );
 }
 
 #[test]
 fn url_variants_match_the_original() {
     let expected = expected();
-    for entry in expected["url_variants"].as_array().unwrap() {
+    for entry in expected.get("url_variants").unwrap().as_array().unwrap() {
         let input = entry["input"].as_str().unwrap();
         let valid = entry["endsWith"].as_bool().unwrap();
         match legacy_repo_url(input) {
@@ -151,7 +151,12 @@ fn url_variants_match_the_original() {
             "{input}"
         );
     }
-    for entry in expected["legacy_url_variants"].as_array().unwrap() {
+    for entry in expected
+        .get("legacy_url_variants")
+        .unwrap()
+        .as_array()
+        .unwrap()
+    {
         let input = entry["input"].as_str().unwrap();
         assert_eq!(
             legacy_store_base(input),
@@ -164,8 +169,14 @@ fn url_variants_match_the_original() {
 #[test]
 fn json_decoding_matches_the_original_error_paths() {
     let expected = expected();
-    for (name, result) in expected["decode_results"].as_object().unwrap() {
-        let input = expected["decode_inputs"][name.as_str()].as_str().unwrap();
+    for (name, result) in expected.get("decode_results").unwrap().as_object().unwrap() {
+        let input = expected
+            .get("decode_inputs")
+            .unwrap()
+            .get(name.as_str())
+            .unwrap()
+            .as_str()
+            .unwrap();
         let ok = result["ok"].as_bool().unwrap();
         let decoded = if name.starts_with("store_") {
             decode_store(input.as_bytes()).map(|_| ())
@@ -190,15 +201,24 @@ const NUMERIC_DIVERGENCES: [&str; 4] = [
 #[test]
 fn integer_decoding_matches_the_original() {
     let expected = expected();
-    let inputs = expected["numeric_inputs"].as_object().unwrap();
+    let inputs = expected.get("numeric_inputs").unwrap().as_object().unwrap();
     for (name, token) in inputs {
         let text = store_document(&extension_json(token.as_str().unwrap()));
         let decoded = decode_store(text.as_bytes()).map(|store| {
-            store.extension_list.unwrap().extensions[0]
+            store
+                .extension_list
+                .unwrap()
+                .extensions
+                .first()
+                .unwrap()
                 .version_code
                 .to_string()
         });
-        let result = &expected["numeric_variants"][name.as_str()];
+        let result = expected
+            .get("numeric_variants")
+            .unwrap()
+            .get(name.as_str())
+            .unwrap();
         if NUMERIC_DIVERGENCES.contains(&name.as_str()) {
             assert!(decoded.is_err(), "{name}");
             assert_eq!(result["ok"], true, "{name}");
@@ -225,7 +245,12 @@ fn integer_decoding_matches_the_original() {
 #[test]
 fn content_warning_decoding_matches_the_original() {
     let expected = expected();
-    for (name, result) in expected["warning_variants"].as_object().unwrap() {
+    for (name, result) in expected
+        .get("warning_variants")
+        .unwrap()
+        .as_object()
+        .unwrap()
+    {
         let text = store_document(&extension_json("1").replace("\"SAFE\"", &format!("\"{name}\"")));
         let decoded = decode_store(text.as_bytes());
         if result["ok"].as_bool().unwrap() {
@@ -233,7 +258,7 @@ fn content_warning_decoding_matches_the_original() {
             let extension = decode_store(text.as_bytes()).unwrap();
             let infos = to_extension_infos(extension.extension_list.as_ref().unwrap(), &store);
             assert_eq!(
-                warning_name(infos[0].content_warning),
+                warning_name(infos.first().unwrap().content_warning),
                 result["value"].as_str().unwrap(),
                 "{name}"
             );
@@ -246,12 +271,18 @@ fn content_warning_decoding_matches_the_original() {
 #[test]
 fn legacy_nsfw_decoding_matches_the_original() {
     let expected = expected();
-    for (token, result) in expected["legacy_numeric_variants"].as_object().unwrap() {
+    for (token, result) in expected
+        .get("legacy_numeric_variants")
+        .unwrap()
+        .as_object()
+        .unwrap()
+    {
         let text = format!(
             "[{{\"name\":\"n\",\"pkg\":\"p\",\"apk\":\"a\",\"lang\":\"l\",\"version\":\"1\",\
              \"code\":{token},\"nsfw\":{token}}}]"
         );
-        let decoded = decode_legacy_index(text.as_bytes()).map(|list| list[0].nsfw.to_string());
+        let decoded =
+            decode_legacy_index(text.as_bytes()).map(|list| list.first().unwrap().nsfw.to_string());
         if result["ok"].as_bool().unwrap() {
             assert_eq!(
                 decoded.unwrap(),
@@ -267,7 +298,7 @@ fn legacy_nsfw_decoding_matches_the_original() {
 #[test]
 fn version_code_conversion_matches_the_original() {
     let expected = expected();
-    for entry in expected["truncation"].as_array().unwrap() {
+    for entry in expected.get("truncation").unwrap().as_array().unwrap() {
         let input = entry["input"].as_i64().unwrap();
         let truncated = i32::try_from(entry["int"].as_i64().unwrap()).unwrap();
         assert_eq!(version_code_i32(input), truncated);
@@ -296,7 +327,7 @@ fn format_detection_matches_the_original() {
 
 async fn fresh(name: &str) -> Connection {
     let dir = std::env::temp_dir().join(format!("suwayomi-ext-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("database.db");
     let database = crate::db::open(path.to_str().unwrap()).await.unwrap();
@@ -442,7 +473,7 @@ async fn extension_list_hides_the_local_source_and_maps_rows() {
     let list = extension_table_as_data_class(&connection).await.unwrap();
     assert_eq!(list.len(), 2);
     assert_eq!(
-        list[0],
+        *list.first().unwrap(),
         ExtensionDataClass {
             repo: None,
             apk_name: String::new(),
@@ -458,10 +489,10 @@ async fn extension_list_hides_the_local_source_and_maps_rows() {
             obsolete: false,
         }
     );
-    assert_eq!(list[1].pkg_name, "p3");
-    assert_eq!(list[1].version_code, 2_147_483_647);
-    assert_eq!(list[1].content_warning, ContentWarning::Mixed);
-    assert!(list[1].has_update);
+    assert_eq!(list.get(1).unwrap().pkg_name, "p3");
+    assert_eq!(list.get(1).unwrap().version_code, 2_147_483_647);
+    assert_eq!(list.get(1).unwrap().content_warning, ContentWarning::Mixed);
+    assert!(list.get(1).unwrap().has_update);
 }
 
 #[tokio::test]
@@ -900,7 +931,7 @@ async fn unloaded_installed_extension_gets_update_over_obsolete_when_wasm_availa
         .await,
         1
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 fn store_v2_apk_only_json(base: &str) -> Vec<u8> {
@@ -977,14 +1008,14 @@ async fn fetch_index_pb_falls_back_to_store_v2_index_json() {
     let extensions = get_extensions(&store).await.unwrap();
     assert_eq!(extensions.len(), 1);
     assert_eq!(
-        extensions[0].pkg_name.as_ref(),
+        extensions.first().unwrap().pkg_name.as_ref(),
         "eu.kanade.tachiyomi.extension.en.demo"
     );
     assert_eq!(
-        extensions[0].apk_url.as_ref(),
+        extensions.first().unwrap().apk_url.as_ref(),
         format!("{base}/apk/tachiyomi-en.demo-v1.4.2.apk")
     );
-    assert!(!extensions[0].has_wasm);
+    assert!(!extensions.first().unwrap().has_wasm);
 }
 
 #[tokio::test]
@@ -1042,9 +1073,9 @@ async fn fetch_index_pb_stops_when_repo_index_v2_points_back_to_index_pb() {
         let extensions = get_extensions(&store).await.unwrap();
         assert_eq!(extensions.len(), 1);
         assert_eq!(
-            extensions[0].pkg_name.as_ref(),
+            extensions.first().unwrap().pkg_name.as_ref(),
             "eu.kanade.tachiyomi.extension.en.demo"
         );
-        assert!(!extensions[0].has_wasm);
+        assert!(!extensions.first().unwrap().has_wasm);
     }
 }

@@ -151,9 +151,13 @@ impl KoreaderSyncRuntime {
     ) {
         let key = (i64::from(user_id), chapter_id);
         let deadline = Instant::now() + self.push_delay;
-        let _ = self
+        if self
             .debouncer_tx()
-            .send(DebouncerCommand::Schedule { db, key, deadline });
+            .send(DebouncerCommand::Schedule { db, key, deadline })
+            .is_err()
+        {
+            eprintln!("koreader_runtime: command channel closed");
+        }
     }
 
     pub async fn flush_and_shutdown(&self) {
@@ -161,8 +165,10 @@ impl KoreaderSyncRuntime {
             return;
         };
         let (ack_tx, ack_rx) = oneshot::channel();
-        if tx.send(DebouncerCommand::FlushAndShutdown(ack_tx)).is_ok() {
-            let _ = ack_rx.await;
+        if tx.send(DebouncerCommand::FlushAndShutdown(ack_tx)).is_ok()
+            && let Err(error) = ack_rx.await
+        {
+            eprintln!("koreader_runtime: ack rx failed: {error}");
         }
     }
 }
@@ -214,8 +220,10 @@ async fn run_debouncer(context: PushContext, mut rx: mpsc::UnboundedReceiver<Deb
         spawn_push(&mut in_flight, &semaphore, &context, db, key);
     }
     while in_flight.join_next().await.is_some() {}
-    if let Some(ack) = shutdown_ack {
-        let _ = ack.send(());
+    if let Some(ack) = shutdown_ack
+        && ack.send(()).is_err()
+    {
+        eprintln!("koreader_runtime: reply receiver closed");
     }
 }
 
@@ -248,7 +256,9 @@ async fn push_progress(context: &PushContext, db: &Database, user_id: i64, chapt
         &context.downloads_root,
         &context.os_name,
     );
-    let _ = service.push_progress(user_id, chapter_id).await;
+    if let Err(error) = service.push_progress(user_id, chapter_id).await {
+        eprintln!("koreader_runtime: push progress failed: {error}");
+    }
 }
 
 #[cfg(test)]
@@ -308,6 +318,6 @@ mod tests {
         }
         runtime.flush_and_shutdown().await;
         assert_eq!(transport.0.load(Ordering::SeqCst), 1);
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::remove_test_dir(&dir);
     }
 }

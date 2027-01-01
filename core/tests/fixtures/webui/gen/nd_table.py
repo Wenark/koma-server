@@ -3,9 +3,12 @@ import unicodedata
 zeros = []
 for cp in range(0x110000):
     ch = chr(cp)
-    if unicodedata.category(ch) == "Nd" and cp <= 0xFFFF:
-        if unicodedata.digit(ch, None) == 0:
-            zeros.append(cp)
+    if (
+        unicodedata.category(ch) == "Nd"
+        and cp <= 0xFFFF
+        and unicodedata.digit(ch, None) == 0
+    ):
+        zeros.append(cp)
 
 for z in zeros:
     for i in range(10):

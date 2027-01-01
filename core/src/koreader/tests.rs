@@ -74,20 +74,20 @@ fn hashes_match_the_original() {
     let cases = cases("HASH|");
     assert_eq!(cases.len(), 6);
     for case in cases {
-        let path = fixtures().join(&case[0]);
+        let path = fixtures().join(case.first().unwrap());
         let bytes = std::fs::read(&path).unwrap_or_default();
         assert_eq!(
             hash_file(&path).as_deref(),
-            Some(case[1].as_str()),
+            Some(case.get(1).unwrap().as_str()),
             "{}",
-            case[0]
+            *case.first().unwrap()
         );
         let mut cursor = Cursor::new(bytes);
         assert_eq!(
             hash_reader(&mut cursor).as_deref(),
-            Some(case[1].as_str()),
+            Some(case.get(1).unwrap().as_str()),
             "{}",
-            case[0]
+            *case.first().unwrap()
         );
     }
 }
@@ -97,22 +97,31 @@ fn filenames_and_hashes_match_the_original() {
     let cases = cases("NAME|");
     assert_ne!(cases.len(), 0);
     for case in cases {
-        let number: f32 = case[2].parse().unwrap_or(f32::NAN);
-        let index: i32 = case[3].parse().unwrap_or(0);
-        let scanlator = if case[4] == "null" {
+        let number: f32 = case.get(2).unwrap().parse().unwrap_or(f32::NAN);
+        let index: i32 = case.get(3).unwrap().parse().unwrap_or(0);
+        let scanlator = if *case.get(4).unwrap() == "null" {
             None
         } else {
-            Some(case[4].as_str())
+            Some(case.get(4).unwrap().as_str())
         };
         let chapter = ChapterFileName {
-            name: &case[1],
+            name: case.get(1).unwrap(),
             number,
             index,
             scanlator,
         };
-        let actual = cbz_file_name(&case[0], &chapter);
-        assert_eq!(actual, case[5], "{:?}", case[0]);
-        assert_eq!(md5_hex(actual.as_bytes()), case[6], "{actual:?}");
+        let actual = cbz_file_name(case.first().unwrap(), &chapter);
+        assert_eq!(
+            actual,
+            *case.get(5).unwrap(),
+            "{:?}",
+            *case.first().unwrap()
+        );
+        assert_eq!(
+            md5_hex(actual.as_bytes()),
+            *case.get(6).unwrap(),
+            "{actual:?}"
+        );
     }
 }
 
@@ -121,12 +130,17 @@ fn java_integer_parsing_matches_the_original() {
     let cases = cases("INT|");
     assert_ne!(cases.len(), 0);
     for case in cases {
-        let expected = if case[1] == "null" {
+        let expected = if *case.get(1).unwrap() == "null" {
             None
         } else {
-            case[1].parse::<i32>().ok()
+            case.get(1).unwrap().parse::<i32>().ok()
         };
-        assert_eq!(parse_java_int(&case[0]), expected, "{:?}", case[0]);
+        assert_eq!(
+            parse_java_int(case.first().unwrap()),
+            expected,
+            "{:?}",
+            *case.first().unwrap()
+        );
     }
 }
 
@@ -378,7 +392,7 @@ fn response(status: u16, body: &str) -> HttpResponse {
 
 async fn fresh(name: &str) -> crate::db::Connection {
     let dir = std::env::temp_dir().join(format!("suwayomi-koreader-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = crate::db::open(dir.join("database.db").to_str().unwrap())
         .await
@@ -391,7 +405,7 @@ fn config(name: &str) -> crate::config::ServerConfig {
         "suwayomi-koreader-config-{name}-{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     crate::config::ServerConfig::open(&dir, std::collections::HashMap::new()).unwrap()
 }
 
@@ -514,8 +528,11 @@ async fn connect_authorizes_and_stores_credentials() {
     let stored = store::credentials(&conn, 1).await.unwrap();
     assert_eq!(stored.userkey, md5_hex(b"password"));
     let requests = fake.requests();
-    assert_eq!(requests[0].0, "GET");
-    assert_eq!(requests[0].1, "https://sync.example/users/auth");
+    assert_eq!(requests.first().unwrap().0, "GET");
+    assert_eq!(
+        requests.first().unwrap().1,
+        "https://sync.example/users/auth"
+    );
 }
 
 #[tokio::test]
@@ -534,9 +551,15 @@ async fn connect_registers_when_authorization_returns_401() {
     assert_eq!(result.message.as_deref(), Some("Registration successful."));
     assert!(result.status.is_logged_in);
     let requests = fake.requests();
-    assert_eq!(requests[0].1, "https://sync.example/users/auth");
-    assert_eq!(requests[1].0, "POST");
-    assert_eq!(requests[1].1, "https://sync.example/users/create");
+    assert_eq!(
+        requests.first().unwrap().1,
+        "https://sync.example/users/auth"
+    );
+    assert_eq!(requests.get(1).unwrap().0, "POST");
+    assert_eq!(
+        requests.get(1).unwrap().1,
+        "https://sync.example/users/create"
+    );
 }
 
 #[tokio::test]
@@ -616,8 +639,8 @@ async fn push_of_a_read_chapter_sends_its_last_page() {
     sync.push_progress(1, 1).await.unwrap();
     let requests = fake.requests();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].0, "PUT");
-    let sent: ProgressPayload = serde_json::from_str(&requests[0].2).unwrap();
+    assert_eq!(requests.first().unwrap().0, "PUT");
+    let sent: ProgressPayload = serde_json::from_str(&requests.first().unwrap().2).unwrap();
     assert_eq!(sent.progress, "20");
     assert_eq!(sent.percentage, 1.0);
     assert_eq!(sent.document, md5_hex(b"Manga - Chapter 1.cbz"));
@@ -694,8 +717,10 @@ fn safe(text: &str) -> String {
 fn binary_hash_of_download_is_computed_from_the_fixture() {
     let expected = cases("HASH|")
         .into_iter()
-        .find(|case| case[0] == "random10000.bin")
-        .unwrap()[1]
+        .find(|case| *case.first().unwrap() == "random10000.bin")
+        .unwrap()
+        .get(1)
+        .unwrap()
         .clone();
     let path = fixtures().join("random10000.bin");
     assert_eq!(hash_file(&path).as_deref(), Some(expected.as_str()));
@@ -708,7 +733,7 @@ async fn binary_hash_of_download_is_stored_for_the_chapter() {
     create_chapter(&conn, 1, "Chapter 1").await;
     sign_in(&conn).await;
     let root = std::env::temp_dir().join(format!("suwayomi-koreader-cbz-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
     let bytes = std::fs::read(fixtures().join("random10000.bin")).unwrap();
     write_cbz(&root, "Manga", "Local source", "Chapter 1", &bytes);
     run(
@@ -723,8 +748,10 @@ async fn binary_hash_of_download_is_stored_for_the_chapter() {
     sync.push_progress(1, 1).await.unwrap();
     let expected = cases("HASH|")
         .into_iter()
-        .find(|case| case[0] == "random10000.bin")
-        .unwrap()[1]
+        .find(|case| *case.first().unwrap() == "random10000.bin")
+        .unwrap()
+        .get(1)
+        .unwrap()
         .clone();
     let mut rows = conn
         .query("SELECT koreader_hash FROM chapter WHERE id = 1", ())
@@ -744,7 +771,7 @@ async fn binary_hash_of_download_is_stored_for_the_chapter() {
         0
     );
     let requests = fake.requests();
-    let sent: ProgressPayload = serde_json::from_str(&requests[0].2).unwrap();
+    let sent: ProgressPayload = serde_json::from_str(&requests.first().unwrap().2).unwrap();
     assert_eq!(sent.document, expected);
 }
 

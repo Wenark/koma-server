@@ -37,7 +37,7 @@ fn temp_dir(name: &str) -> PathBuf {
     let id = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir =
         std::env::temp_dir().join(format!("suwayomi-pages-{name}-{}-{id}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -469,14 +469,17 @@ async fn cached_page_is_served_without_touching_the_source_again() {
     let fake = Arc::new(FakeSource::new(Vec::new()));
     let sources = registry(std::sync::Arc::clone(&fake));
     let paths = chapter_paths(&base);
-    let context = Context {
-        conn: &conn,
-        sources: &sources,
-        paths: &paths,
-        download_as_cbz: false,
+    let (first, second) = {
+        let context = || Context {
+            conn: &conn,
+            sources: &sources,
+            paths: &paths,
+            download_as_cbz: false,
+        };
+        let first = get_page_image(&context(), 1, 1, 0, None).await.unwrap();
+        let second = get_page_image(&context(), 1, 1, 0, None).await.unwrap();
+        (first, second)
     };
-    let first = get_page_image(&context, 1, 1, 0, None).await.unwrap();
-    let second = get_page_image(&context, 1, 1, 0, None).await.unwrap();
     assert_eq!(first, second);
     assert_eq!(fake.page_fetches.load(Ordering::SeqCst), 1);
     assert_eq!(fake.image_urls.load(Ordering::SeqCst), 1);
@@ -487,13 +490,15 @@ async fn missing_page_row_is_an_error() {
     let (conn, base) = seeded("page-missing", 2).await;
     let sources = registry(Arc::new(FakeSource::new(Vec::new())));
     let paths = chapter_paths(&base);
-    let context = Context {
-        conn: &conn,
-        sources: &sources,
-        paths: &paths,
-        download_as_cbz: false,
+    let result = {
+        let context = Context {
+            conn: &conn,
+            sources: &sources,
+            paths: &paths,
+            download_as_cbz: false,
+        };
+        get_page_image(&context, 1, 1, 5, None).await
     };
-    let result = get_page_image(&context, 1, 1, 5, None).await;
     assert!(matches!(result, Err(Error::NoSuchElement(_))));
 }
 
@@ -511,13 +516,15 @@ async fn downloaded_cbz_page_is_read_before_the_source() {
     );
     let fake = Arc::new(FakeSource::new(Vec::new()));
     let sources = registry(std::sync::Arc::clone(&fake));
-    let context = Context {
-        conn: &conn,
-        sources: &sources,
-        paths: &paths,
-        download_as_cbz: false,
+    let image = {
+        let context = Context {
+            conn: &conn,
+            sources: &sources,
+            paths: &paths,
+            download_as_cbz: false,
+        };
+        get_page_image(&context, 1, 1, 0, None).await.unwrap()
     };
-    let image = get_page_image(&context, 1, 1, 0, None).await.unwrap();
     assert_eq!(
         image,
         (Bytes::from_static(&[1, 2, 3]), "image/png".to_owned())
@@ -559,12 +566,14 @@ async fn run_thumbnail(
     let sources = registry(std::sync::Arc::clone(&fake));
     let refresher = refresher(refresh_url);
     let dirs = dirs_in(&base);
-    let thumbnails = Thumbnails {
-        sources: &sources,
-        refresher: &refresher,
-        dirs: &dirs,
+    let result = {
+        let thumbnails = Thumbnails {
+            sources: &sources,
+            refresher: &refresher,
+            dirs: &dirs,
+        };
+        thumbnails.cached(&manga, 0).await
     };
-    let result = thumbnails.cached(&manga, 0).await;
     let urls = fake.thumbnail_urls.lock().unwrap().clone();
     (result, urls, refresher.calls.load(Ordering::SeqCst))
 }
@@ -685,14 +694,17 @@ async fn cached_thumbnail_is_served_from_disk_on_the_next_call() {
     let sources = registry(std::sync::Arc::clone(&fake));
     let refresher = refresher(None);
     let dirs = dirs_in(&base);
-    let thumbnails = Thumbnails {
-        sources: &sources,
-        refresher: &refresher,
-        dirs: &dirs,
+    let (first, second) = {
+        let thumbnails = || Thumbnails {
+            sources: &sources,
+            refresher: &refresher,
+            dirs: &dirs,
+        };
+        let manga = manga_row(Some(OLD_URL), true);
+        let first = thumbnails().cached(&manga, 0).await.unwrap();
+        let second = thumbnails().cached(&manga, 0).await.unwrap();
+        (first, second)
     };
-    let manga = manga_row(Some(OLD_URL), true);
-    let first = thumbnails.cached(&manga, 0).await.unwrap();
-    let second = thumbnails.cached(&manga, 0).await.unwrap();
     assert_eq!(first.0, second.0);
     assert_eq!(second.1, "image/jpg");
     assert_eq!(fake.thumbnail_urls.lock().unwrap().len(), 1);
@@ -723,15 +735,18 @@ async fn library_thumbnail_is_downloaded_once_then_served_from_downloads() {
     let sources = registry(std::sync::Arc::clone(&fake));
     let refresher = refresher(None);
     let dirs = dirs_in(&base);
-    let thumbnails = Thumbnails {
-        sources: &sources,
-        refresher: &refresher,
-        dirs: &dirs,
+    let (first, second) = {
+        let thumbnails = || Thumbnails {
+            sources: &sources,
+            refresher: &refresher,
+            dirs: &dirs,
+        };
+        let first = manga_thumbnail(&conn, &thumbnails(), 1).await.unwrap();
+        assert_eq!(first.0, b"cover".to_vec());
+        assert!(Path::new(&dirs.downloads).join("1.jpg").exists());
+        let second = manga_thumbnail(&conn, &thumbnails(), 1).await.unwrap();
+        (first, second)
     };
-    let first = manga_thumbnail(&conn, &thumbnails, 1).await.unwrap();
-    assert_eq!(first.0, b"cover".to_vec());
-    assert!(Path::new(&dirs.downloads).join("1.jpg").exists());
-    let second = manga_thumbnail(&conn, &thumbnails, 1).await.unwrap();
     assert_eq!(second, first);
     assert_eq!(fake.thumbnail_urls.lock().unwrap().len(), 1);
     clear_thumbnail(&dirs, 1);
@@ -754,15 +769,14 @@ async fn refresh_replaces_a_stale_download_when_the_source_returns_a_new_image()
     let fake = Arc::new(FakeSource::new(vec![Ok(b"new-cover".to_vec())]));
     let sources = registry(std::sync::Arc::clone(&fake));
     let refresher = refresher(None);
-    let thumbnails = Thumbnails {
+    Thumbnails {
         sources: &sources,
         refresher: &refresher,
         dirs: &dirs,
-    };
-    thumbnails
-        .refresh_download(&manga_row(Some(OLD_URL), true), 5_000)
-        .await
-        .unwrap();
+    }
+    .refresh_download(&manga_row(Some(OLD_URL), true), 5_000)
+    .await
+    .unwrap();
     assert_eq!(fake.thumbnail_urls.lock().unwrap().len(), 1);
     assert_eq!(fs::read(&cover).unwrap(), b"new-cover".to_vec());
 }
@@ -777,15 +791,14 @@ async fn refresh_keeps_a_stale_download_when_the_source_fails() {
     })]));
     let sources = registry(std::sync::Arc::clone(&fake));
     let refresher = refresher(None);
-    let thumbnails = Thumbnails {
+    Thumbnails {
         sources: &sources,
         refresher: &refresher,
         dirs: &dirs,
-    };
-    thumbnails
-        .refresh_download(&manga_row(Some(OLD_URL), true), 5_000)
-        .await
-        .unwrap();
+    }
+    .refresh_download(&manga_row(Some(OLD_URL), true), 5_000)
+    .await
+    .unwrap();
     assert_eq!(fs::read(&cover).unwrap(), b"old-cover".to_vec());
     assert_eq!(mtime_millis(&cover), 1_000);
 }
@@ -798,25 +811,27 @@ async fn refresh_does_not_fetch_a_fresh_download_or_create_one() {
     let fake = Arc::new(FakeSource::new(Vec::new()));
     let sources = registry(std::sync::Arc::clone(&fake));
     let refresher = refresher(None);
-    let thumbnails = Thumbnails {
-        sources: &sources,
-        refresher: &refresher,
-        dirs: &dirs,
-    };
-    thumbnails
-        .refresh_download(&manga_row(Some(OLD_URL), true), 5_000)
-        .await
-        .unwrap();
-    assert!(fake.thumbnail_urls.lock().unwrap().is_empty());
-    assert_eq!(fs::read(&cover).unwrap(), b"old-cover".to_vec());
+    {
+        let thumbnails = || Thumbnails {
+            sources: &sources,
+            refresher: &refresher,
+            dirs: &dirs,
+        };
+        thumbnails()
+            .refresh_download(&manga_row(Some(OLD_URL), true), 5_000)
+            .await
+            .unwrap();
+        assert!(fake.thumbnail_urls.lock().unwrap().is_empty());
+        assert_eq!(fs::read(&cover).unwrap(), b"old-cover".to_vec());
 
-    fs::remove_file(&cover).unwrap();
-    thumbnails
-        .refresh_download(&manga_row(Some(OLD_URL), true), 5_000)
-        .await
-        .unwrap();
-    assert!(fake.thumbnail_urls.lock().unwrap().is_empty());
-    assert!(thumbnails.existing_download(987_654).is_none());
+        fs::remove_file(&cover).unwrap();
+        thumbnails()
+            .refresh_download(&manga_row(Some(OLD_URL), true), 5_000)
+            .await
+            .unwrap();
+        assert!(fake.thumbnail_urls.lock().unwrap().is_empty());
+        assert!(thumbnails().existing_download(987_654).is_none());
+    }
 }
 
 #[tokio::test]
@@ -826,20 +841,22 @@ async fn download_saves_the_cover_and_delete_removes_it() {
     let fake = Arc::new(FakeSource::new(vec![Ok(b"cover".to_vec())]));
     let sources = registry(std::sync::Arc::clone(&fake));
     let refresher = refresher(None);
-    let thumbnails = Thumbnails {
-        sources: &sources,
-        refresher: &refresher,
-        dirs: &dirs,
-    };
-    let manga = manga_row(Some(OLD_URL), true);
-    assert!(thumbnails.download(&manga).await.unwrap());
-    assert_eq!(
-        thumbnails.downloaded_image(987_654).unwrap(),
-        (b"cover".to_vec(), "image/jpg".to_owned())
-    );
-    assert!(thumbnails.delete(987_654));
-    assert!(thumbnails.existing_download(987_654).is_none());
-    assert!(thumbnails.delete(987_654));
+    {
+        let thumbnails = || Thumbnails {
+            sources: &sources,
+            refresher: &refresher,
+            dirs: &dirs,
+        };
+        let manga = manga_row(Some(OLD_URL), true);
+        assert!(thumbnails().download(&manga).await.unwrap());
+        assert_eq!(
+            thumbnails().downloaded_image(987_654).unwrap(),
+            (b"cover".to_vec(), "image/jpg".to_owned())
+        );
+        assert!(thumbnails().delete(987_654));
+        assert!(thumbnails().existing_download(987_654).is_none());
+        assert!(thumbnails().delete(987_654));
+    }
 }
 
 fn write_text_cbz(base: &Path) -> String {

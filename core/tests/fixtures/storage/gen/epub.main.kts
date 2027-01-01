@@ -337,7 +337,7 @@ record(
 )
 
 val out = StringBuilder()
-out.append("pub struct EpubCase {\n")
+out.append("pub(crate) struct EpubCase {\n")
 out.append("    pub file: &'static str,\n")
 out.append("    pub href: &'static str,\n")
 out.append("    pub images: &'static [&'static str],\n")
@@ -348,7 +348,7 @@ out.append("    pub chapter_name: Option<&'static str>,\n")
 out.append("    pub scanlator: Option<&'static str>,\n")
 out.append("    pub date_upload: Option<i64>,\n")
 out.append("}\n\n")
-out.append("pub const EPUB_CASES: &[EpubCase] = &[\n")
+out.append("pub(crate) const EPUB_CASES: &[EpubCase] = &[\n")
 for (case in cases) {
     out.append("    EpubCase {\n")
     out.append("        file: ${rustString(case.file)},\n")
@@ -422,7 +422,7 @@ val dateInputs = listOf(
     "0001-01-01T00:00:00+0000",
     "0000-01-01T00:00:00+0000",
 )
-out.append("pub const DATE_CASES: &[(&str, Option<i64>)] = &[\n")
+out.append("pub(crate) const DATE_CASES: &[(&str, Option<i64>)] = &[\n")
 for (input in dateInputs) {
     val parsed = try {
         dateFormat.parse(input)?.time

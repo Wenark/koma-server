@@ -49,14 +49,14 @@ fn decodes_full_top_level() {
     assert_eq!(backup.backup_categories.len(), 2);
     assert_eq!(backup.backup_sources.len(), 2);
     assert_eq!(backup.meta.len(), 2);
-    assert_eq!(backup.meta[0], entry("fb0", ""));
-    assert_eq!(backup.meta[1], entry("ключ", "значение 🎌"));
+    assert_eq!(*backup.meta.first().unwrap(), entry("fb0", ""));
+    assert_eq!(*backup.meta.get(1).unwrap(), entry("ключ", "значение 🎌"));
 }
 
 #[test]
 fn decodes_full_manga() {
     let backup = full();
-    let manga = &backup.backup_manga[0];
+    let manga = backup.backup_manga.first().unwrap();
     assert_eq!(manga.source, Some(i64::MIN));
     assert_eq!(manga.url.as_deref(), Some("https://example.com/manga/1 🎌"));
     assert_eq!(manga.title.as_deref(), Some("漫画 📚 café"));
@@ -75,20 +75,23 @@ fn decodes_full_manga() {
     assert_eq!(manga.favorite, Some(false));
     assert_eq!(manga.chapter_flags, 4);
     assert_eq!(manga.viewer_flags, Some(0));
-    assert_eq!(manga.update_strategy, UpdateStrategy::OnlyFetchOnce as i32);
+    assert_eq!(
+        manga.update_strategy,
+        i32::from(UpdateStrategy::OnlyFetchOnce)
+    );
     assert_eq!(manga.last_modified_at, i64::MIN);
     assert_eq!(manga.version, i64::MAX);
     assert!(manga.initialized);
     assert_eq!(manga.memo, None);
-    assert_eq!(manga.meta[0], entry("mangaKey", ""));
-    assert_eq!(manga.meta[1], entry("ключ", "значение 🎌"));
+    assert_eq!(*manga.meta.first().unwrap(), entry("mangaKey", ""));
+    assert_eq!(*manga.meta.get(1).unwrap(), entry("ключ", "значение 🎌"));
 }
 
 #[test]
 fn decodes_full_chapters() {
     let backup = full();
-    let manga = &backup.backup_manga[0];
-    let chapter = &manga.chapters[0];
+    let manga = backup.backup_manga.first().unwrap();
+    let chapter = manga.chapters.first().unwrap();
     assert_eq!(
         chapter.url.as_deref(),
         Some("https://example.com/manga/1/chapter/1")
@@ -105,10 +108,10 @@ fn decodes_full_chapters() {
     assert_eq!(chapter.last_modified_at, i64::MIN);
     assert_eq!(chapter.version, 9);
     assert_eq!(chapter.memo.as_deref(), Some(b"{}".as_slice()));
-    assert_eq!(chapter.meta[0], entry("chapterKey", ""));
-    assert_eq!(chapter.meta[1], entry("🎌", "値"));
+    assert_eq!(*chapter.meta.first().unwrap(), entry("chapterKey", ""));
+    assert_eq!(*chapter.meta.get(1).unwrap(), entry("🎌", "値"));
 
-    let nan_chapter = &manga.chapters[1];
+    let nan_chapter = manga.chapters.get(1).unwrap();
     assert!(nan_chapter.chapter_number.unwrap().is_nan());
     assert!(!nan_chapter.read);
     assert!(!nan_chapter.bookmark);
@@ -118,7 +121,13 @@ fn decodes_full_chapters() {
 #[test]
 fn decodes_full_tracking() {
     let backup = full();
-    let tracking = &backup.backup_manga[0].tracking[0];
+    let tracking = backup
+        .backup_manga
+        .first()
+        .unwrap()
+        .tracking
+        .first()
+        .unwrap();
     assert_eq!(tracking.sync_id, Some(2));
     assert_eq!(tracking.library_id, Some(i64::MAX));
     assert_eq!(tracking.media_id_int, Some(-3));
@@ -136,13 +145,25 @@ fn decodes_full_tracking() {
     assert_eq!(tracking.r#private, Some(true));
     assert_eq!(tracking.media_id, Some(i64::MIN));
 
-    let default_tracking = &backup.backup_manga[0].tracking[1];
+    let default_tracking = backup
+        .backup_manga
+        .first()
+        .unwrap()
+        .tracking
+        .get(1)
+        .unwrap();
     assert_eq!(default_tracking.sync_id, Some(0));
     assert_eq!(default_tracking.library_id, Some(0));
     assert_eq!(default_tracking.media_id_int, None);
     assert_eq!(default_tracking.r#private, None);
 
-    let zero_tracking = &backup.backup_manga[0].tracking[2];
+    let zero_tracking = backup
+        .backup_manga
+        .first()
+        .unwrap()
+        .tracking
+        .get(2)
+        .unwrap();
     assert_eq!(zero_tracking.sync_id, Some(0));
     assert_eq!(zero_tracking.library_id, Some(0));
     assert_eq!(zero_tracking.tracking_url, None);
@@ -153,21 +174,21 @@ fn decodes_full_tracking() {
 #[test]
 fn decodes_full_history() {
     let backup = full();
-    let history = &backup.backup_manga[0].history;
+    let history = &backup.backup_manga.first().unwrap().history;
     assert_eq!(history.len(), 2);
     assert_eq!(
-        history[0].url.as_deref(),
+        history.first().unwrap().url.as_deref(),
         Some("https://example.com/manga/1/chapter/1")
     );
-    assert_eq!(history[0].last_read, Some(-42));
-    assert_eq!(history[1].url.as_deref(), Some(""));
-    assert_eq!(history[1].last_read, Some(0));
+    assert_eq!(history.first().unwrap().last_read, Some(-42));
+    assert_eq!(history.get(1).unwrap().url.as_deref(), Some(""));
+    assert_eq!(history.get(1).unwrap().last_read, Some(0));
 }
 
 #[test]
 fn decodes_manga_with_defaults() {
     let backup = full();
-    let defaults = &backup.backup_manga[1];
+    let defaults = backup.backup_manga.get(1).unwrap();
     assert_eq!(defaults.source, Some(0));
     assert_eq!(defaults.url.as_deref(), Some(""));
     assert_eq!(defaults.title, None);
@@ -175,7 +196,7 @@ fn decodes_manga_with_defaults() {
     assert_eq!(defaults.memo, None);
     assert_eq!(defaults.chapters.len(), 0);
 
-    let memo = &backup.backup_manga[2];
+    let memo = backup.backup_manga.get(2).unwrap();
     assert_eq!(memo.source, Some(0));
     assert_eq!(memo.url.as_deref(), Some(""));
     assert_eq!(memo.memo.as_deref(), Some(b"{}".as_slice()));
@@ -186,7 +207,7 @@ fn decodes_manga_with_defaults() {
 #[test]
 fn decodes_full_categories_and_sources() {
     let backup = full();
-    let category = &backup.backup_categories[0];
+    let category = backup.backup_categories.first().unwrap();
     assert_eq!(category.name.as_deref(), Some("Category 🗂"));
     assert_eq!(category.order, Some(-5));
     assert_eq!(category.flags, Some(1));
@@ -194,14 +215,17 @@ fn decodes_full_categories_and_sources() {
     assert_eq!(category.uid, Some(i64::MIN));
     assert_eq!(category.last_modified_at, Some(i64::MAX));
     assert_eq!(category.meta, vec![entry("catKey", "catValue")]);
-    assert_eq!(backup.backup_categories[1].name.as_deref(), Some(""));
+    assert_eq!(
+        backup.backup_categories.get(1).unwrap().name.as_deref(),
+        Some("")
+    );
 
-    let source = &backup.backup_sources[0];
+    let source = backup.backup_sources.first().unwrap();
     assert_eq!(source.name.as_deref(), Some("Source 📡"));
     assert_eq!(source.source_id, Some(i64::MIN));
     assert_eq!(source.meta, vec![entry("srcKey", "")]);
 
-    let defaults = &backup.backup_sources[1];
+    let defaults = backup.backup_sources.get(1).unwrap();
     assert_eq!(defaults.name, None);
     assert_eq!(defaults.source_id, Some(0));
 }
@@ -213,13 +237,16 @@ fn decodes_full_server_settings() {
     assert_eq!(server.port, Some(4567));
     assert_eq!(server.socks_proxy_enabled, Some(false));
     assert_eq!(server.socks_proxy_version, Some(5));
-    assert_eq!(server.web_ui_flavor, Some(WebUiFlavor::Custom as i32));
+    assert_eq!(server.web_ui_flavor, Some(i32::from(WebUiFlavor::Custom)));
     assert_eq!(server.initial_open_in_browser_enabled, Some(true));
     assert_eq!(
         server.web_ui_interface,
-        Some(WebUiInterface::Electron as i32)
+        Some(i32::from(WebUiInterface::Electron))
     );
-    assert_eq!(server.web_ui_channel, Some(WebUiChannel::Preview as i32));
+    assert_eq!(
+        server.web_ui_channel,
+        Some(i32::from(WebUiChannel::Preview))
+    );
     assert_eq!(server.web_ui_update_check_interval, Some(0.0));
     assert_eq!(server.extension_repos, vec!["repo1", "", "репо 🎌"]);
     assert_eq!(server.max_sources_in_parallel, Some(-2));
@@ -231,35 +258,38 @@ fn decodes_full_server_settings() {
     assert_eq!(server.backup_interval, Some(0));
     assert_eq!(
         server.opds_chapter_sort_order,
-        Some(SortOrder::DescNullsLast as i32)
+        Some(i32::from(SortOrder::DescNullsLast))
     );
-    assert_eq!(server.auth_mode, Some(AuthMode::UiLogin as i32));
+    assert_eq!(server.auth_mode, Some(i32::from(AuthMode::UiLogin)));
     assert_eq!(server.jwt_audience.as_deref(), Some("aud 🎌"));
     assert_eq!(
         server.koreader_sync_checksum_method,
-        Some(KoreaderSyncChecksumMethod::Filename as i32)
+        Some(i32::from(KoreaderSyncChecksumMethod::Filename))
     );
     assert_eq!(
         server.koreader_sync_strategy,
-        Some(KoreaderSyncLegacyStrategy::Receive as i32)
+        Some(i32::from(KoreaderSyncLegacyStrategy::Receive))
     );
     assert_eq!(server.koreader_sync_percentage_tolerance, Some(-0.0));
     assert_eq!(server.jwt_token_expiry.as_deref(), Some("PT1M30S"));
     assert_eq!(server.jwt_refresh_expiry.as_deref(), Some("PT1H"));
-    assert_eq!(server.database_type, Some(DatabaseType::Postgresql as i32));
+    assert_eq!(
+        server.database_type,
+        Some(i32::from(DatabaseType::Postgresql))
+    );
     assert_eq!(
         server.koreader_sync_strategy_forward,
-        Some(KoreaderSyncConflictStrategy::KeepRemote as i32)
+        Some(i32::from(KoreaderSyncConflictStrategy::KeepRemote))
     );
     assert_eq!(
         server.koreader_sync_strategy_backward,
-        Some(KoreaderSyncConflictStrategy::Prompt as i32)
+        Some(i32::from(KoreaderSyncConflictStrategy::Prompt))
     );
     assert_eq!(server.web_ui_subpath.as_deref(), Some("/ui"));
     assert_eq!(server.auto_backup_include_manga, Some(false));
     assert_eq!(
         server.opds_cbz_mimetype,
-        Some(CbzMediaType::Compatible as i32)
+        Some(i32::from(CbzMediaType::Compatible))
     );
     assert_eq!(server.use_hikari_connection_pool, Some(true));
     assert_eq!(server.kcef_enabled, Some(false));
@@ -276,19 +306,28 @@ fn decodes_full_server_settings() {
 fn decodes_full_conversions() {
     let server = full().server_settings.unwrap();
     assert_eq!(server.download_conversions.len(), 2);
-    let conversion = &server.download_conversions[0];
+    let conversion = server.download_conversions.first().unwrap();
     assert_eq!(conversion.mime_type.as_deref(), Some("application/zip"));
     assert_eq!(conversion.target.as_deref(), Some("cbz"));
     assert_eq!(conversion.compression_level, Some(0.0));
     assert_eq!(conversion.call_timeout.as_deref(), Some("PT1.500S"));
     assert_eq!(conversion.connect_timeout.as_deref(), Some("PT2H"));
     assert_eq!(conversion.headers.len(), 2);
-    assert_eq!(conversion.headers[0].name.as_deref(), Some("User-Agent"));
-    assert_eq!(conversion.headers[0].value.as_deref(), Some(""));
-    assert_eq!(conversion.headers[1].name.as_deref(), Some(""));
-    assert_eq!(conversion.headers[1].value.as_deref(), Some("值 🎌"));
+    assert_eq!(
+        conversion.headers.first().unwrap().name.as_deref(),
+        Some("User-Agent")
+    );
+    assert_eq!(
+        conversion.headers.first().unwrap().value.as_deref(),
+        Some("")
+    );
+    assert_eq!(conversion.headers.get(1).unwrap().name.as_deref(), Some(""));
+    assert_eq!(
+        conversion.headers.get(1).unwrap().value.as_deref(),
+        Some("值 🎌")
+    );
 
-    let second = &server.download_conversions[1];
+    let second = server.download_conversions.get(1).unwrap();
     assert_eq!(second.mime_type.as_deref(), Some(""));
     assert_eq!(second.target.as_deref(), Some(""));
     assert_eq!(second.compression_level, Some(-1.25));
@@ -305,20 +344,23 @@ fn decodes_full_user_settings() {
     assert_eq!(user.opds_items_per_page, Some(50));
     assert_eq!(
         user.opds_chapter_sort_order,
-        Some(SortOrder::AscNullsFirst as i32)
+        Some(i32::from(SortOrder::AscNullsFirst))
     );
-    assert_eq!(user.opds_cbz_mimetype, Some(CbzMediaType::Legacy as i32));
+    assert_eq!(
+        user.opds_cbz_mimetype,
+        Some(i32::from(CbzMediaType::Legacy))
+    );
     assert_eq!(
         user.koreader_sync_checksum_method,
-        Some(KoreaderSyncChecksumMethod::Binary as i32)
+        Some(i32::from(KoreaderSyncChecksumMethod::Binary))
     );
     assert_eq!(
         user.koreader_sync_strategy_forward,
-        Some(KoreaderSyncConflictStrategy::Disabled as i32)
+        Some(i32::from(KoreaderSyncConflictStrategy::Disabled))
     );
     assert_eq!(
         user.koreader_sync_strategy_backward,
-        Some(KoreaderSyncConflictStrategy::KeepLocal as i32)
+        Some(i32::from(KoreaderSyncConflictStrategy::KeepLocal))
     );
     assert_eq!(user.koreader_sync_percentage_tolerance, Some(0.05));
     assert_eq!(user.serve_conversions.len(), 2);
@@ -352,11 +394,17 @@ fn decodes_empty_fixture() {
 fn decodes_defaults_fixture() {
     let backup = decode(DEFAULTS_TACHIBK).unwrap();
     assert_eq!(backup.backup_manga.len(), 1);
-    assert_eq!(backup.backup_manga[0].source, Some(0));
-    assert_eq!(backup.backup_manga[0].url.as_deref(), Some(""));
-    assert_eq!(backup.backup_categories[0].name.as_deref(), Some(""));
-    assert_eq!(backup.backup_sources[0].source_id, Some(0));
-    assert_eq!(backup.backup_sources[0].name, None);
+    assert_eq!(backup.backup_manga.first().unwrap().source, Some(0));
+    assert_eq!(
+        backup.backup_manga.first().unwrap().url.as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        backup.backup_categories.first().unwrap().name.as_deref(),
+        Some("")
+    );
+    assert_eq!(backup.backup_sources.first().unwrap().source_id, Some(0));
+    assert_eq!(backup.backup_sources.first().unwrap().name, None);
     assert_eq!(gunzip(&encode(&backup).unwrap()), DEFAULTS_PB);
 }
 
@@ -440,7 +488,7 @@ fn applies_kotlin_defaults_on_encode() {
             status: 0,
             favorite: Some(true),
             chapter_flags: 0,
-            update_strategy: UpdateStrategy::AlwaysUpdate as i32,
+            update_strategy: i32::from(UpdateStrategy::AlwaysUpdate),
             initialized: false,
             ..BackupManga::default()
         }],
@@ -448,7 +496,7 @@ fn applies_kotlin_defaults_on_encode() {
     };
     let raw = gunzip(&encode(&backup).unwrap());
     let decoded = Backup::decode(raw.as_slice()).unwrap();
-    let manga = &decoded.backup_manga[0];
+    let manga = decoded.backup_manga.first().unwrap();
     assert_eq!(manga.source, Some(0));
     assert_eq!(manga.url.as_deref(), Some(""));
     assert_eq!(manga.title, None);
@@ -473,7 +521,7 @@ fn keeps_explicit_negative_values() {
         ..Backup::default()
     };
     let decoded = decode(&encode(&backup).unwrap()).unwrap();
-    let manga = &decoded.backup_manga[0];
+    let manga = decoded.backup_manga.first().unwrap();
     assert_eq!(manga.source, Some(-1));
     assert_eq!(manga.status, -1);
     assert_eq!(manga.version, i64::MIN);
@@ -484,7 +532,10 @@ fn keeps_explicit_negative_values() {
 fn decodes_packed_categories() {
     let packed = [0x0A, 0x07, 0x8A, 0x01, 0x04, 0x01, 0x02, 0xAC, 0x02];
     let decoded = Backup::decode(packed.as_slice()).unwrap();
-    assert_eq!(decoded.backup_manga[0].categories, vec![1, 2, 300]);
+    assert_eq!(
+        decoded.backup_manga.first().unwrap().categories,
+        vec![1, 2, 300]
+    );
 
     let unpacked = Backup {
         backup_manga: vec![BackupManga {
@@ -496,9 +547,12 @@ fn decodes_packed_categories() {
     let encoded = gunzip(&encode(&unpacked).unwrap());
     let keys = encoded
         .windows(2)
-        .filter(|window| window[0] == 0x88 && window[1] == 0x01)
+        .filter(|window| *window.first().unwrap() == 0x88 && *window.get(1).unwrap() == 0x01)
         .count();
     assert_eq!(keys, 3);
     let decoded = Backup::decode(encoded.as_slice()).unwrap();
-    assert_eq!(decoded.backup_manga[0].categories, vec![1, 2, 300]);
+    assert_eq!(
+        decoded.backup_manga.first().unwrap().categories,
+        vec![1, 2, 300]
+    );
 }

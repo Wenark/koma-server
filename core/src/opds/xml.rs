@@ -166,7 +166,7 @@ impl Writer {
         self.out.push(' ');
         self.out.push_str(name);
         self.out.push_str("=\"");
-        let _ = write!(self.out, "{value}");
+        assert!(write!(self.out, "{value}").is_ok());
         self.out.push('"');
     }
 
@@ -192,7 +192,7 @@ impl Writer {
         self.out.push(':');
         self.out.push_str(name);
         self.out.push_str("=\"");
-        let _ = write!(self.out, "{value}");
+        assert!(write!(self.out, "{value}").is_ok());
         self.out.push('"');
         Ok(())
     }
@@ -284,7 +284,7 @@ impl Writer {
         self.out.push_str(name);
         self.ensure_declared(ns)?;
         self.out.push('>');
-        let _ = write!(self.out, "{value}");
+        assert!(write!(self.out, "{value}").is_ok());
         self.out.push_str("</");
         self.out.push_str(ns.prefix);
         self.out.push(':');

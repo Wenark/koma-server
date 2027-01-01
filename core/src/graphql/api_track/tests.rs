@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -120,8 +121,7 @@ fn build_test_schema(
 
 fn make_request(query: &str, db: Arc<Database>, user: UserType, manager: Arc<Trackers>) -> Request {
     let uid = user.require_user().ok();
-    let gql_ctx = GraphQLContext::new(db, user);
-    let req = attach_request_data(Request::new(query), gql_ctx);
+    let req = attach_request_data(Request::new(query), GraphQLContext::new(db, user));
     if let Some(uid) = uid {
         req.data(DataLoader::new(
             TrackerDataLoader::new(Some(manager), uid),
@@ -174,9 +174,9 @@ async fn tracker_and_trackers_queries_work() {
         .await;
     assert!(resp.errors.is_empty(), "{:?}", resp.errors);
     let data = resp.data.into_json().unwrap();
-    assert_eq!(data["tracker"]["id"], json!(1));
-    assert_eq!(data["tracker"]["name"], json!("MyAnimeList"));
-    assert_eq!(data["tracker"]["isLoggedIn"], json!(false));
+    data.assert_at("/tracker/id", json!(1));
+    data.assert_at("/tracker/name", json!("MyAnimeList"));
+    data.assert_at("/tracker/isLoggedIn", json!(false));
 
     let missing = schema
         .execute(make_request(
@@ -198,15 +198,9 @@ async fn tracker_and_trackers_queries_work() {
         .await;
     assert!(list_resp.errors.is_empty(), "{:?}", list_resp.errors);
     let list_data = list_resp.data.into_json().unwrap();
-    assert_eq!(list_data["trackers"]["nodes"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        list_data["trackers"]["pageInfo"]["hasNextPage"],
-        json!(true)
-    );
-    assert_eq!(
-        list_data["trackers"]["pageInfo"]["hasPreviousPage"],
-        json!(false)
-    );
+    assert_eq!(list_data.at("/trackers/nodes").as_array().unwrap().len(), 2);
+    list_data.assert_at("/trackers/pageInfo/hasNextPage", json!(true));
+    list_data.assert_at("/trackers/pageInfo/hasPreviousPage", json!(false));
 
     let unauth = schema
         .execute(make_request(
@@ -216,7 +210,7 @@ async fn tracker_and_trackers_queries_work() {
             manager,
         ))
         .await;
-    assert_eq!(unauth.errors[0].message, "Unauthorized");
+    assert_eq!(unauth.errors.first().unwrap().message, "Unauthorized");
 }
 
 #[tokio::test]
@@ -239,9 +233,9 @@ async fn track_record_and_track_records_queries_work() {
         .await;
     assert!(single.errors.is_empty(), "{:?}", single.errors);
     let data = single.data.into_json().unwrap();
-    assert_eq!(data["trackRecord"]["id"], json!(50));
-    assert_eq!(data["trackRecord"]["remoteId"], json!("9001"));
-    assert_eq!(data["trackRecord"]["title"], json!("Tracked Title"));
+    data.assert_at("/trackRecord/id", json!(50));
+    data.assert_at("/trackRecord/remoteId", json!("9001"));
+    data.assert_at("/trackRecord/title", json!("Tracked Title"));
 
     let missing = schema
         .execute(make_request(
@@ -263,9 +257,9 @@ async fn track_record_and_track_records_queries_work() {
         .await;
     assert!(filtered.errors.is_empty(), "{:?}", filtered.errors);
     let fdata = filtered.data.into_json().unwrap();
-    assert_eq!(fdata["trackRecords"]["totalCount"], json!(1));
-    assert_eq!(fdata["trackRecords"]["nodes"][0]["id"], json!(51));
-    assert_eq!(fdata["trackRecords"]["nodes"][0]["private"], json!(true));
+    fdata.assert_at("/trackRecords/totalCount", json!(1));
+    fdata.assert_at("/trackRecords/nodes/0/id", json!(51));
+    fdata.assert_at("/trackRecords/nodes/0/private", json!(true));
 }
 
 #[tokio::test]
@@ -286,7 +280,10 @@ async fn search_tracker_error_paths() {
             Arc::clone(&manager),
         ))
         .await;
-    assert_eq!(not_found.errors[0].message, "Tracker not found");
+    assert_eq!(
+        not_found.errors.first().unwrap().message,
+        "Tracker not found"
+    );
 
     let not_logged_in = schema
         .execute(make_request(
@@ -297,7 +294,7 @@ async fn search_tracker_error_paths() {
         ))
         .await;
     assert_eq!(
-        not_logged_in.errors[0].message,
+        not_logged_in.errors.first().unwrap().message,
         "Tracker needs to be logged-in to search"
     );
 }
@@ -323,8 +320,8 @@ async fn track_mutations_work() {
         .await;
     assert!(logout_ok.errors.is_empty(), "{:?}", logout_ok.errors);
     let ldata = logout_ok.data.into_json().unwrap();
-    assert_eq!(ldata["logoutTracker"]["clientMutationId"], json!("m4"));
-    assert_eq!(ldata["logoutTracker"]["isLoggedIn"], json!(false));
+    ldata.assert_at("/logoutTracker/clientMutationId", json!("m4"));
+    ldata.assert_at("/logoutTracker/isLoggedIn", json!(false));
 
     let bind_rec = schema
         .execute(make_request(
@@ -336,11 +333,8 @@ async fn track_mutations_work() {
         .await;
     assert!(bind_rec.errors.is_empty(), "{:?}", bind_rec.errors);
     let bdata = bind_rec.data.into_json().unwrap();
-    assert_eq!(bdata["bindTrackRecord"]["clientMutationId"], json!("m5"));
-    assert_eq!(
-        bdata["bindTrackRecord"]["trackRecord"]["mangaId"],
-        json!(11)
-    );
+    bdata.assert_at("/bindTrackRecord/clientMutationId", json!("m5"));
+    bdata.assert_at("/bindTrackRecord/trackRecord/mangaId", json!(11));
 
     let progress = schema
         .execute(make_request(
@@ -352,9 +346,10 @@ async fn track_mutations_work() {
         .await;
     assert!(progress.errors.is_empty(), "{:?}", progress.errors);
     let pdata = progress.data.into_json().unwrap();
-    assert_eq!(pdata["trackProgress"]["clientMutationId"], json!("m6"));
+    pdata.assert_at("/trackProgress/clientMutationId", json!("m6"));
     assert_eq!(
-        pdata["trackProgress"]["trackRecords"]
+        pdata
+            .at("/trackProgress/trackRecords")
             .as_array()
             .unwrap()
             .len(),
@@ -375,7 +370,7 @@ async fn track_mutations_work() {
         unbind_via_update.errors
     );
     let udata = unbind_via_update.data.into_json().unwrap();
-    assert_eq!(udata["updateTrack"]["trackRecord"], json!(null));
+    udata.assert_at("/updateTrack/trackRecord", json!(null));
 
     let unbind_ok = schema
         .execute(make_request(
@@ -387,7 +382,12 @@ async fn track_mutations_work() {
         .await;
     assert!(unbind_ok.errors.is_empty(), "{:?}", unbind_ok.errors);
     assert_eq!(
-        unbind_ok.data.into_json().unwrap()["unbindTrack"]["trackRecord"],
+        *unbind_ok
+            .data
+            .into_json()
+            .unwrap()
+            .pointer("/unbindTrack/trackRecord")
+            .unwrap(),
         json!(null)
     );
 }
@@ -410,7 +410,10 @@ async fn track_mutation_errors_work() {
             Arc::clone(&manager),
         ))
         .await;
-    assert_eq!(oauth_err.errors[0].message, "Could not find tracker");
+    assert_eq!(
+        oauth_err.errors.first().unwrap().message,
+        "Could not find tracker"
+    );
 
     let cred_err = schema
         .execute(make_request(
@@ -420,7 +423,10 @@ async fn track_mutation_errors_work() {
             Arc::clone(&manager),
         ))
         .await;
-    assert_eq!(cred_err.errors[0].message, "Could not find tracker");
+    assert_eq!(
+        cred_err.errors.first().unwrap().message,
+        "Could not find tracker"
+    );
 
     let logout_err = schema
         .execute(make_request(
@@ -431,7 +437,7 @@ async fn track_mutation_errors_work() {
         ))
         .await;
     assert_eq!(
-        logout_err.errors[0].message,
+        logout_err.errors.first().unwrap().message,
         "Cannot logout of a tracker that is not logged-in"
     );
 
@@ -479,7 +485,12 @@ async fn sync_query_mutation_and_subscription_work() {
         .await;
     assert!(initial.errors.is_empty(), "{:?}", initial.errors);
     assert_eq!(
-        initial.data.into_json().unwrap()["lastSyncStatus"],
+        *initial
+            .data
+            .into_json()
+            .unwrap()
+            .get("lastSyncStatus")
+            .unwrap(),
         json!(null)
     );
 
@@ -493,8 +504,8 @@ async fn sync_query_mutation_and_subscription_work() {
         .await;
     assert!(started.errors.is_empty(), "{:?}", started.errors);
     let sdata = started.data.into_json().unwrap();
-    assert_eq!(sdata["startSync"]["clientMutationId"], json!("s1"));
-    assert_eq!(sdata["startSync"]["result"], json!("SUCCESS"));
+    sdata.assert_at("/startSync/clientMutationId", json!("s1"));
+    sdata.assert_at("/startSync/result", json!("SUCCESS"));
 
     sync_service.set_sync_state(
         1,
@@ -517,7 +528,12 @@ async fn sync_query_mutation_and_subscription_work() {
         .await;
     assert!(after.errors.is_empty(), "{:?}", after.errors);
     assert_eq!(
-        after.data.into_json().unwrap()["lastSyncStatus"]["state"],
+        *after
+            .data
+            .into_json()
+            .unwrap()
+            .pointer("/lastSyncStatus/state")
+            .unwrap(),
         json!("UPLOADING")
     );
 
@@ -530,7 +546,12 @@ async fn sync_query_mutation_and_subscription_work() {
     let first = stream.next().await.unwrap();
     assert!(first.errors.is_empty(), "{:?}", first.errors);
     assert_eq!(
-        first.data.into_json().unwrap()["syncStatusChanged"]["state"],
+        *first
+            .data
+            .into_json()
+            .unwrap()
+            .pointer("/syncStatusChanged/state")
+            .unwrap(),
         json!("UPLOADING")
     );
 }
@@ -565,18 +586,9 @@ async fn koreader_sync_query_and_mutations_work() {
         .await;
     assert!(connect.errors.is_empty(), "{:?}", connect.errors);
     let cdata = connect.data.into_json().unwrap();
-    assert_eq!(
-        cdata["connectKoSyncAccount"]["clientMutationId"],
-        json!("k1")
-    );
-    assert_eq!(
-        cdata["connectKoSyncAccount"]["status"]["isLoggedIn"],
-        json!(true)
-    );
-    assert_eq!(
-        cdata["connectKoSyncAccount"]["status"]["username"],
-        json!("bob")
-    );
+    cdata.assert_at("/connectKoSyncAccount/clientMutationId", json!("k1"));
+    cdata.assert_at("/connectKoSyncAccount/status/isLoggedIn", json!(true));
+    cdata.assert_at("/connectKoSyncAccount/status/username", json!("bob"));
 
     let status = schema
         .execute(make_request(
@@ -588,7 +600,12 @@ async fn koreader_sync_query_and_mutations_work() {
         .await;
     assert!(status.errors.is_empty(), "{:?}", status.errors);
     assert_eq!(
-        status.data.into_json().unwrap()["koSyncStatus"]["isLoggedIn"],
+        *status
+            .data
+            .into_json()
+            .unwrap()
+            .pointer("/koSyncStatus/isLoggedIn")
+            .unwrap(),
         json!(true)
     );
 
@@ -602,9 +619,9 @@ async fn koreader_sync_query_and_mutations_work() {
         .await;
     assert!(push.errors.is_empty(), "{:?}", push.errors);
     let pdata = push.data.into_json().unwrap();
-    assert_eq!(pdata["pushKoSyncProgress"]["clientMutationId"], json!("k2"));
-    assert_eq!(pdata["pushKoSyncProgress"]["success"], json!(true));
-    assert_eq!(pdata["pushKoSyncProgress"]["chapter"]["id"], json!(100));
+    pdata.assert_at("/pushKoSyncProgress/clientMutationId", json!("k2"));
+    pdata.assert_at("/pushKoSyncProgress/success", json!(true));
+    pdata.assert_at("/pushKoSyncProgress/chapter/id", json!(100));
 
     let pull = schema
         .execute(make_request(
@@ -616,7 +633,12 @@ async fn koreader_sync_query_and_mutations_work() {
         .await;
     assert!(pull.errors.is_empty(), "{:?}", pull.errors);
     assert_eq!(
-        pull.data.into_json().unwrap()["pullKoSyncProgress"]["chapter"]["id"],
+        *pull
+            .data
+            .into_json()
+            .unwrap()
+            .pointer("/pullKoSyncProgress/chapter/id")
+            .unwrap(),
         json!(100)
     );
 
@@ -630,12 +652,6 @@ async fn koreader_sync_query_and_mutations_work() {
         .await;
     assert!(logout.errors.is_empty(), "{:?}", logout.errors);
     let ldata = logout.data.into_json().unwrap();
-    assert_eq!(
-        ldata["logoutKoSyncAccount"]["clientMutationId"],
-        json!("k4")
-    );
-    assert_eq!(
-        ldata["logoutKoSyncAccount"]["status"]["isLoggedIn"],
-        json!(false)
-    );
+    ldata.assert_at("/logoutKoSyncAccount/clientMutationId", json!("k4"));
+    ldata.assert_at("/logoutKoSyncAccount/status/isLoggedIn", json!(false));
 }

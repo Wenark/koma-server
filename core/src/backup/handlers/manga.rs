@@ -33,9 +33,9 @@ fn now_epoch_seconds() -> i64 {
 
 fn update_strategy_to_proto(name: &str) -> i32 {
     if name == "ONLY_FETCH_ONCE" {
-        UpdateStrategy::OnlyFetchOnce as i32
+        i32::from(UpdateStrategy::OnlyFetchOnce)
     } else {
-        UpdateStrategy::AlwaysUpdate as i32
+        i32::from(UpdateStrategy::AlwaysUpdate)
     }
 }
 
@@ -366,11 +366,10 @@ async fn load_tracks_by_manga(
         let mut rows = selected_rows(conn, &sql, user_id, chunk).await?;
         while let Some(row) = rows.next().await? {
             let manga_id = i32::try_from(row.get::<i64>(0)?).unwrap_or(0);
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "last_chapter_read and score are stored as REAL and serialized as protobuf float32"
-            )]
-            let (last_chapter_read, score) = (row.get::<f64>(5)? as f32, row.get::<f64>(7)? as f32);
+            let (last_chapter_read, score) = (
+                crate::util::to_f32(row.get::<f64>(5)?),
+                crate::util::to_f32(row.get::<f64>(7)?),
+            );
             map.entry(manga_id).or_default().push(BackupTracking {
                 sync_id: Some(i32::try_from(row.get::<i64>(1)?).unwrap_or(0)),
                 library_id: Some(row.get::<Option<i64>>(2)?.unwrap_or(0)),
@@ -412,11 +411,7 @@ fn build_chapters_and_history(
             } else {
                 Vec::new()
             };
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "chapter_number is stored as REAL and serialized as protobuf float32"
-            )]
-            let chapter_number_f32 = ch.chapter_number as f32;
+            let chapter_number_f32 = crate::util::to_f32(ch.chapter_number);
             if needs_history {
                 history.push(BackupHistory {
                     url: Some(ch.url.clone()),
@@ -1136,18 +1131,21 @@ async fn insert_chapter_chunk(
             sql.push(',');
         }
         let base = idx * 9 + 1;
-        let _ = write!(
-            sql,
-            "(?{},?{},?{},?{},?{},?{},?{},?{},?{})",
-            base,
-            base + 1,
-            base + 2,
-            base + 3,
-            base + 4,
-            base + 5,
-            base + 6,
-            base + 7,
-            base + 8
+        assert!(
+            write!(
+                sql,
+                "(?{},?{},?{},?{},?{},?{},?{},?{},?{})",
+                base,
+                base + 1,
+                base + 2,
+                base + 3,
+                base + 4,
+                base + 5,
+                base + 6,
+                base + 7,
+                base + 8
+            )
+            .is_ok()
         );
         let date_fetch = chapter.date_fetch;
         let date_upload = match chapter.date_upload {
@@ -1197,19 +1195,22 @@ fn chapter_user_upsert_sql(count: usize) -> String {
             sql.push(',');
         }
         let base = idx * 9 + 1;
-        let _ = write!(
-            sql,
-            "(?{},?{},?{},?{},?{},?{},?{},CASE WHEN ?{} = 0 THEN unixepoch() ELSE ?{} END,?{})",
-            base,
-            base + 1,
-            base + 2,
-            base + 3,
-            base + 4,
-            base + 5,
-            base + 6,
-            base + 8,
-            base + 7,
-            base + 8
+        assert!(
+            write!(
+                sql,
+                "(?{},?{},?{},?{},?{},?{},?{},CASE WHEN ?{} = 0 THEN unixepoch() ELSE ?{} END,?{})",
+                base,
+                base + 1,
+                base + 2,
+                base + 3,
+                base + 4,
+                base + 5,
+                base + 6,
+                base + 8,
+                base + 7,
+                base + 8
+            )
+            .is_ok()
         );
     }
     sql.push_str(
@@ -1861,12 +1862,12 @@ async fn export_loads_only_chapters_for_selected_manga_across_chunks() {
 fn chapter_batches_use_seven_shapes_in_input_order() {
     let input: Vec<_> = (0..=191).collect();
     for count in 0..=input.len() {
-        let batches = chapter_batches(&input[..count]);
+        let batches = chapter_batches(input.get(..count).unwrap());
         let mut offset = 0;
         for batch in batches {
             assert!(matches!(batch.len(), 1 | 2 | 4 | 8 | 16 | 32 | 64));
             assert!(batch.len() == 64 || batch.len() * 2 > count - offset);
-            assert_eq!(batch, &input[offset..offset + batch.len()]);
+            assert_eq!(batch, input.get(offset..offset + batch.len()).unwrap());
             offset += batch.len();
         }
         assert_eq!(offset, count);
@@ -1946,7 +1947,10 @@ async fn restore_chapter_batches_preserves_ids_extras_and_user_data() {
                 let chapter_id = i32::try_from(row.get::<i64>(0).unwrap()).unwrap();
                 ids.push(chapter_id);
                 let i = chapter.source_order;
-                assert_eq!(meta[&chapter_id]["position"], i.to_string());
+                assert_eq!(
+                    *meta.get(&chapter_id).unwrap().get("position").unwrap(),
+                    i.to_string()
+                );
                 assert_eq!(row.get::<String>(1).unwrap(), format!("/{i}"));
                 assert_eq!(row.get::<String>(2).unwrap(), format!("Chapter {i}"));
                 assert_eq!(row.get::<i64>(3).unwrap(), i64::from(count - i));
@@ -1969,7 +1973,7 @@ async fn restore_chapter_batches_preserves_ids_extras_and_user_data() {
             assert!(rows.next().await.unwrap().is_none());
             let extras = load_chapter_extras(&conn, &ids).await.unwrap();
             for (id, chapter) in ids.iter().zip(&manga.chapters) {
-                assert_eq!(extras[id], chapter_extra_from_backup(chapter));
+                assert_eq!(*extras.get(id).unwrap(), chapter_extra_from_backup(chapter));
             }
         }
     }
@@ -1986,7 +1990,7 @@ async fn invalid_tail_chapter_rolls_back_previous_batches() {
     .await
     .unwrap();
     let mut manga = batch_fixture(3);
-    manga.chapters[2].memo = Some(Bytes::from_static(b"[]"));
+    manga.chapters.get_mut(2).unwrap().memo = Some(Bytes::from_static(b"[]"));
     let result = crate::db::in_scope(&conn, async |tx| {
         restore_chapters(
             tx,

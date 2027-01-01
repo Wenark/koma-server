@@ -28,9 +28,9 @@ use crate::webui::{
 use super::info_webui::WebUiControl;
 use super::{UserMutation, UserQuery, UserSubscription};
 
-pub type TestSchema = Schema<UserQuery, UserMutation, UserSubscription>;
+pub(crate) type TestSchema = Schema<UserQuery, UserMutation, UserSubscription>;
 
-pub fn schema() -> TestSchema {
+pub(crate) fn schema() -> TestSchema {
     Schema::build(
         UserQuery::default(),
         UserMutation::default(),
@@ -46,22 +46,22 @@ pub fn schema() -> TestSchema {
     .finish()
 }
 
-pub async fn database() -> Arc<Database> {
+pub(crate) async fn database() -> Arc<Database> {
     Arc::new(db::open(":memory:").await.unwrap())
 }
 
-pub fn admin() -> AuthUser {
+pub(crate) fn admin() -> AuthUser {
     AuthUser::Admin {
         id: 1,
         roles: vec![UserRole::Admin],
     }
 }
 
-pub fn visitor() -> AuthUser {
+pub(crate) fn visitor() -> AuthUser {
     AuthUser::Visitor
 }
 
-pub fn user_with(id: i32, permissions: Vec<UserPermission>) -> AuthUser {
+pub(crate) fn user_with(id: i32, permissions: Vec<UserPermission>) -> AuthUser {
     AuthUser::User {
         id,
         permissions,
@@ -69,29 +69,29 @@ pub fn user_with(id: i32, permissions: Vec<UserPermission>) -> AuthUser {
     }
 }
 
-pub fn request(database: &Arc<Database>, user: AuthUser, query: &str) -> Request {
+pub(crate) fn request(database: &Arc<Database>, user: AuthUser, query: &str) -> Request {
     attach_request_data(
         Request::new(query),
         GraphQLContext::new(Arc::clone(database), user),
     )
 }
 
-pub async fn run(schema: &TestSchema, request: Request) -> Value {
+pub(crate) async fn run(schema: &TestSchema, request: Request) -> Value {
     serde_json::to_value(schema.execute(request).await).unwrap()
 }
 
-pub fn temp_dir(name: &str) -> PathBuf {
+pub(crate) fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("suwayomi-api-user-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-pub fn config(dir: &Path) -> Arc<ServerConfig> {
+pub(crate) fn config(dir: &Path) -> Arc<ServerConfig> {
     Arc::new(ServerConfig::open(dir, HashMap::new()).unwrap())
 }
 
-pub async fn serve_release(status: StatusCode, body: &'static str) -> String {
+pub(crate) async fn serve_release(status: StatusCode, body: &'static str) -> String {
     let app = Router::new().route("/release", get(move || async move { (status, body) }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -99,7 +99,7 @@ pub async fn serve_release(status: StatusCode, body: &'static str) -> String {
     format!("http://{addr}/release")
 }
 
-pub struct FakeWebUi {
+pub(crate) struct FakeWebUi {
     status: watch::Sender<WebUiUpdateStatus>,
     about: Option<AboutWebUi>,
     update: Option<(String, bool)>,
@@ -107,7 +107,7 @@ pub struct FakeWebUi {
 }
 
 impl FakeWebUi {
-    pub fn new(
+    pub(crate) fn new(
         state: UpdateState,
         about: Option<AboutWebUi>,
         update: Option<(String, bool)>,

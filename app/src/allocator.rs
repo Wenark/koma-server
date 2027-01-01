@@ -1,4 +1,7 @@
-#![allow(unsafe_code)]
+#![expect(
+    unsafe_code,
+    reason = "ADR-042 confines mimalloc and Linux allocator FFI to this module"
+)]
 
 use libmimalloc_sys::{mi_collect, mi_option_set_default, mi_option_t};
 
@@ -10,7 +13,7 @@ const MI_OPTION_PURGE_DELAY: mi_option_t = 15;
 #[cfg(target_os = "linux")]
 const MI_OPTION_ALLOW_THP: mi_option_t = 43;
 
-pub fn configure() {
+pub(crate) fn configure() {
     unsafe {
         mi_option_set_default(MI_OPTION_PURGE_DELAY, 200);
         #[cfg(target_os = "linux")]
@@ -30,6 +33,6 @@ pub fn configure() {
     }
 }
 
-pub fn collect() {
+pub(crate) fn collect() {
     unsafe { mi_collect(true) }
 }

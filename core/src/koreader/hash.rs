@@ -31,7 +31,7 @@ pub fn hash_reader<R: Read + Seek>(input: &mut R) -> Option<String> {
         }
         let mut filled = 0;
         while filled < buf.len() {
-            match input.read(&mut buf[filled..]) {
+            match input.read(buf.get_mut(filled..)?) {
                 Ok(0) => break,
                 Ok(read) => filled += read,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
@@ -41,7 +41,7 @@ pub fn hash_reader<R: Read + Seek>(input: &mut R) -> Option<String> {
         if filled == 0 {
             break;
         }
-        digest.consume(&buf[..filled]);
+        digest.consume(buf.get(..filled)?);
     }
     Some(format!("{:x}", digest.finalize()))
 }
@@ -162,11 +162,7 @@ fn truncate_filename(file_name: &str) -> String {
     output
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "Kotlin toInt truncates fractional values toward zero"
-)]
-const fn float_to_int(value: f32) -> i32 {
+fn float_to_int(value: f32) -> i32 {
     if value.is_nan() {
         return 0;
     }
@@ -176,7 +172,7 @@ const fn float_to_int(value: f32) -> i32 {
     if value <= -2_147_483_648.0 {
         return i32::MIN;
     }
-    value as i32
+    suwayomi_track::num::to_int(f64::from(value))
 }
 
 fn java_float(value: f32) -> String {

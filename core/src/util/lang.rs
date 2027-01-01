@@ -28,19 +28,9 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn encode_hex(data: &[u8]) -> String {
-    const CHARS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(data.len() * 2);
-    for byte in data {
-        out.push(CHARS[usize::from(*byte >> 4)] as char);
-        out.push(CHARS[usize::from(*byte & 0x0F)] as char);
-    }
-    out
-}
-
 #[must_use]
 pub fn sha256(bytes: &[u8]) -> String {
-    encode_hex(&Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 #[must_use]
@@ -50,7 +40,7 @@ pub fn sha256_str(string: &str) -> String {
 
 #[must_use]
 pub fn md5(bytes: &[u8]) -> String {
-    encode_hex(&md5::compute(bytes).0)
+    hex::encode(md5::compute(bytes).0)
 }
 
 #[must_use]
@@ -118,7 +108,7 @@ pub fn take_bytes(string: &str, count: i32) -> Result<String, Error> {
     if bytes.len() <= count {
         return Ok(string.to_owned());
     }
-    let decoded = String::from_utf8_lossy(&bytes[..count]);
+    let decoded = String::from_utf8_lossy(bytes.get(..count).unwrap_or(bytes));
     Ok(decoded.replace('\u{FFFD}', ""))
 }
 
@@ -157,9 +147,7 @@ fn parse_ascii_run(bytes: &[u8], index: &mut usize, first: u8) -> u64 {
 fn compare_ascii_natural(left: &[u8], right: &[u8]) -> i32 {
     let mut i = 0;
     let mut j = 0;
-    while i < left.len() && j < right.len() {
-        let left_byte = left[i];
-        let right_byte = right[j];
+    while let (Some(&left_byte), Some(&right_byte)) = (left.get(i), right.get(j)) {
         i += 1;
         j += 1;
         let left_digit = left_byte.is_ascii_digit();

@@ -10,8 +10,8 @@ pub fn html_decode(input: &str) -> String {
     let mut position = 0;
     skip_document_prefix(bytes, &mut position);
     let mut out = String::with_capacity(bytes.len().saturating_sub(position));
-    while position < bytes.len() {
-        let byte = bytes[position];
+    while let Some(rest @ [byte, ..]) = bytes.get(position..) {
+        let byte = *byte;
         if byte == b'<' {
             if let Some(next) = tag_end(bytes, position) {
                 let name = tag_name(bytes, position);
@@ -29,7 +29,7 @@ pub fn html_decode(input: &str) -> String {
             out.push('<');
             position += 1;
         } else if byte == b'&' {
-            if let Some(length) = decode_entity(&bytes[position..], &mut out) {
+            if let Some(length) = decode_entity(rest, &mut out) {
                 position += length;
             } else {
                 out.push('&');
@@ -38,7 +38,10 @@ pub fn html_decode(input: &str) -> String {
         } else {
             let start = position;
             position += 1;
-            while position < bytes.len() && bytes[position] != b'<' && bytes[position] != b'&' {
+            while bytes
+                .get(position)
+                .is_some_and(|b| !matches!(b, b'<' | b'&'))
+            {
                 position += 1;
             }
             out.push_str(&input[start..position]);
@@ -49,10 +52,13 @@ pub fn html_decode(input: &str) -> String {
 
 fn skip_document_prefix(bytes: &[u8], position: &mut usize) {
     loop {
-        while *position < bytes.len() && is_html_space(bytes[*position]) {
+        while bytes.get(*position).is_some_and(|&b| is_html_space(b)) {
             *position += 1;
         }
-        if bytes[*position..].starts_with(b"<!--") {
+        if bytes
+            .get(*position..)
+            .is_some_and(|b| b.starts_with(b"<!--"))
+        {
             if let Some(end) = find(bytes, *position + 4, b"-->") {
                 *position = end + 3;
             } else {
@@ -69,7 +75,8 @@ fn find(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || from >= bytes.len() {
         return None;
     }
-    bytes[from..]
+    bytes
+        .get(from..)?
         .windows(needle.len())
         .position(|window| window == needle)
         .map(|offset| from + offset)
@@ -84,14 +91,14 @@ fn tag_name(bytes: &[u8], start: usize) -> &[u8] {
     while bytes.get(position).is_some_and(u8::is_ascii_alphanumeric) {
         position += 1;
     }
-    &bytes[name_start..position]
+    bytes.get(name_start..position).unwrap_or(&[])
 }
 
 fn tag_end(bytes: &[u8], start: usize) -> Option<usize> {
     let mut position = start + 1;
     match bytes.get(position) {
         Some(b'!' | b'?') => {
-            if bytes[position..].starts_with(b"!--") {
+            if bytes.get(position..)?.starts_with(b"!--") {
                 return find(bytes, position + 3, b"-->").map(|end| end + 3);
             }
             return find(bytes, position, b">").map(|end| end + 1);
@@ -125,9 +132,10 @@ fn tag_end(bytes: &[u8], start: usize) -> Option<usize> {
 fn skip_raw_text(bytes: &[u8], from: usize, name: &[u8]) -> usize {
     let mut pos = from;
     while pos + 2 + name.len() <= bytes.len() {
-        if bytes[pos] == b'<'
-            && bytes[pos + 1] == b'/'
-            && bytes[pos + 2..pos + 2 + name.len()].eq_ignore_ascii_case(name)
+        if bytes.get(pos..pos + 2) == Some(b"</")
+            && bytes
+                .get(pos + 2..pos + 2 + name.len())
+                .is_some_and(|tag| tag.eq_ignore_ascii_case(name))
         {
             return find(bytes, pos + 2 + name.len(), b">").map_or(bytes.len(), |end| end + 1);
         }
@@ -140,7 +148,7 @@ fn decode_entity(bytes: &[u8], out: &mut String) -> Option<usize> {
     if bytes.len() < 3 {
         return None;
     }
-    if bytes[1] == b'#' {
+    if bytes.get(1) == Some(&b'#') {
         return decode_numeric(bytes, out);
     }
     let mut position = 1;
@@ -150,7 +158,7 @@ fn decode_entity(bytes: &[u8], out: &mut String) -> Option<usize> {
     if position == 1 {
         return None;
     }
-    let name = std::str::from_utf8(&bytes[1..position]).ok()?;
+    let name = std::str::from_utf8(bytes.get(1..position)?).ok()?;
     if bytes.get(position) == Some(&b';') {
         let value = lookup(HTML_ENTITIES, name)?;
         out.push_str(value);
@@ -169,7 +177,8 @@ fn lookup<'a>(table: &'a [(&str, &str)], name: &str) -> Option<&'a str> {
     table
         .binary_search_by(|(entity, _)| (*entity).cmp(name))
         .ok()
-        .map(|index| table[index].1)
+        .and_then(|index| table.get(index))
+        .map(|entry| entry.1)
 }
 
 fn decode_numeric(bytes: &[u8], out: &mut String) -> Option<usize> {
@@ -191,7 +200,7 @@ fn decode_numeric(bytes: &[u8], out: &mut String) -> Option<usize> {
     if position == digits_start {
         return None;
     }
-    let digits = std::str::from_utf8(&bytes[digits_start..position]).ok()?;
+    let digits = std::str::from_utf8(bytes.get(digits_start..position)?).ok()?;
     let value = u32::from_str_radix(digits, if hex { 16 } else { 10 }).ok()?;
     let character = char::from_u32(value).unwrap_or('\u{FFFD}');
     out.push(character);

@@ -6,6 +6,30 @@ use super::*;
 const EXPECTED: &str = include_str!("../../tests/fixtures/webui/gen/expected.txt");
 const EXPECTED_MUTEX: &str = include_str!("../../tests/fixtures/webui/gen/expected-appmutex.txt");
 
+#[test]
+fn signed_decimal_limits_and_unicode_digits() {
+    for value in [i64::MIN, i64::MAX] {
+        assert_eq!(numeric::parse_long(&value.to_string()).unwrap(), value);
+    }
+    for value in [i32::MIN, i32::MAX] {
+        assert_eq!(numeric::parse_int(&value.to_string()).unwrap(), value);
+    }
+    for invalid in ["-9223372036854775809", "9223372036854775808", "+", "-", ""] {
+        assert!(matches!(
+            numeric::parse_long(invalid),
+            Err(Error::InvalidInteger)
+        ));
+    }
+    for invalid in ["-2147483649", "2147483648"] {
+        assert!(matches!(
+            numeric::parse_int(invalid),
+            Err(Error::InvalidInteger)
+        ));
+    }
+    assert_eq!(numeric::parse_int("-１２３").unwrap(), -123);
+    assert_eq!(numeric::parse_long("+٤٥٦").unwrap(), 456);
+}
+
 fn unescape(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     let mut chars = value.chars();
@@ -49,7 +73,7 @@ fn channel(name: &str) -> WebUiChannel {
 fn temp_dir(name: &str) -> PathBuf {
     let directory =
         std::env::temp_dir().join(format!("suwayomi-webui-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&directory);
+    crate::remove_test_dir(&directory);
     fs::create_dir_all(&directory).unwrap();
     directory
 }
@@ -86,13 +110,13 @@ fn flavors_and_channels_match_fixture() {
         if let Some(rest) = line.strip_prefix("flavor|") {
             let parts: Vec<&str> = rest.split('|').collect();
             assert_eq!(parts.len(), 7);
-            let value = flavor(parts[0]);
-            assert_eq!(value.ui_name(), parts[1]);
-            assert_eq!(value.repo_url(), parts[2]);
-            assert_eq!(value.version_mapping_url(), parts[3]);
-            assert_eq!(value.latest_release_info_url(), parts[4]);
-            assert_eq!(value.base_file_name(), parts[5]);
-            assert_eq!(value.is_default(), parts[6] == "true");
+            let value = flavor(parts.first().unwrap());
+            assert_eq!(value.ui_name(), *parts.get(1).unwrap());
+            assert_eq!(value.repo_url(), *parts.get(2).unwrap());
+            assert_eq!(value.version_mapping_url(), *parts.get(3).unwrap());
+            assert_eq!(value.latest_release_info_url(), *parts.get(4).unwrap());
+            assert_eq!(value.base_file_name(), *parts.get(5).unwrap());
+            assert_eq!(value.is_default(), *parts.get(6).unwrap() == "true");
             seen_flavor += 1;
         } else if let Some(rest) = line.strip_prefix("default|") {
             assert_eq!(WebUiFlavor::DEFAULT, flavor(rest));
@@ -143,8 +167,11 @@ fn builds_download_urls_for_each_flavor() {
             continue;
         };
         let parts: Vec<&str> = rest.splitn(3, '|').collect();
-        let actual = download_url_for(flavor(parts[0]), &unescape(parts[1]));
-        assert_eq!(actual, parts[2]);
+        let actual = download_url_for(
+            flavor(parts.first().unwrap()),
+            &unescape(parts.get(1).unwrap()),
+        );
+        assert_eq!(actual, *parts.get(2).unwrap());
         seen += 1;
     }
     assert_eq!(seen, 18);
@@ -163,13 +190,13 @@ fn reads_local_version_and_existence_like_original() {
         }
     }
     let directory = temp_dir("local");
-    assert_eq!(local_version(&directory), expected[0]);
+    assert_eq!(local_version(&directory), *expected.first().unwrap());
     assert!(!does_local_web_ui_exist(&directory));
     fs::write(directory.join("revision"), "  r7 \n").unwrap();
-    assert_eq!(local_version(&directory), expected[1]);
+    assert_eq!(local_version(&directory), *expected.get(1).unwrap());
     assert!(does_local_web_ui_exist(&directory));
     fs::write(directory.join("revision"), "日本語😀").unwrap();
-    assert_eq!(local_version(&directory), expected[2]);
+    assert_eq!(local_version(&directory), *expected.get(2).unwrap());
     fs::create_dir_all(directory.join("nested")).unwrap();
     fs::write(directory.join("nested/revision"), "r1").unwrap();
     assert!(does_local_web_ui_exist(&directory));
@@ -211,9 +238,9 @@ fn extracts_bundled_zip_like_original() {
         if let Some(rest) = line.strip_prefix("zip|") {
             let parts: Vec<&str> = rest.splitn(3, '|').collect();
             expected.push((
-                parts[0].to_owned(),
-                parts[1].to_owned(),
-                parts[2].to_owned(),
+                (*parts.first().unwrap()).to_owned(),
+                (*parts.get(1).unwrap()).to_owned(),
+                (*parts.get(2).unwrap()).to_owned(),
             ));
         }
     }
@@ -275,7 +302,7 @@ fn builds_servable_root_like_original() {
     let mut index = 0;
     let mut seen = 0;
     while index < lines.len() {
-        let Some(rest) = lines[index].strip_prefix("servable|") else {
+        let Some(rest) = lines.get(index).unwrap().strip_prefix("servable|") else {
             index += 1;
             continue;
         };
@@ -289,7 +316,7 @@ fn builds_servable_root_like_original() {
         index += 1;
         let mut block = Vec::new();
         while index < lines.len() {
-            let Some(entry) = lines[index].strip_prefix("servable>|") else {
+            let Some(entry) = lines.get(index).unwrap().strip_prefix("servable>|") else {
                 break;
             };
             block.push(entry.to_owned());
@@ -299,8 +326,8 @@ fn builds_servable_root_like_original() {
             .iter()
             .position(|entry| entry == "index|")
             .expect("missing index marker");
-        let expected_files: Vec<String> = block[..marker].to_vec();
-        let expected_index = unescape(&block[marker + 1]);
+        let expected_files: Vec<String> = block.get(..marker).unwrap().to_vec();
+        let expected_index = unescape(block.get(marker + 1).unwrap());
         let root = temp_dir(&format!("servable-root-{seen}"));
         if let Some(html) = html {
             fs::write(root.join("index.html"), html).unwrap();
@@ -375,11 +402,11 @@ fn selects_compatible_versions_like_original() {
             continue;
         }
         let parts: Vec<&str> = rest.splitn(3, '|').collect();
-        let (mapping_text, expected_text) = parts[2].split_once('|').unwrap();
+        let (mapping_text, expected_text) = parts.get(2).unwrap().split_once('|').unwrap();
         let mapping = parse_mapping(mapping_text).unwrap();
         let actual = select_compatible_version(
-            flavor(parts[0]),
-            channel(parts[1]),
+            flavor(parts.first().unwrap()),
+            channel(parts.get(1).unwrap()),
             &server_version,
             &bundled_tag,
             &mapping,
@@ -406,9 +433,20 @@ fn reports_update_availability_like_original() {
             continue;
         };
         let parts: Vec<&str> = rest.splitn(5, '|').collect();
-        let matches = flavor(parts[0]).ui_name() == unescape(parts[1]);
-        let actual = update_availability(&unescape(parts[3]), &unescape(parts[2]), matches);
-        assert_eq!(actual, (unescape(parts[3]), parts[4] == "true"), "{line}");
+        let matches = flavor(parts.first().unwrap()).ui_name() == unescape(parts.get(1).unwrap());
+        let actual = update_availability(
+            &unescape(parts.get(3).unwrap()),
+            &unescape(parts.get(2).unwrap()),
+            matches,
+        );
+        assert_eq!(
+            actual,
+            (
+                unescape(parts.get(3).unwrap()),
+                *parts.get(4).unwrap() == "true"
+            ),
+            "{line}"
+        );
         seen += 1;
     }
     assert_eq!(seen, 5);
@@ -444,12 +482,18 @@ fn server_subpath_matches_original() {
         };
         let parts: Vec<&str> = rest.splitn(6, '|').collect();
         assert_eq!(parts.len(), 6);
-        let raw = unescape(parts[0]);
-        assert_eq!(is_defined(&raw), parts[1] == "true");
-        assert_eq!(normalized(&raw), unescape(parts[2]));
-        assert_eq!(maybe_add_as_prefix(&raw, "/api/x"), unescape(parts[3]));
-        assert_eq!(maybe_add_as_suffix(&raw, "/api/x/"), unescape(parts[4]));
-        assert_eq!(as_root_path(&raw), unescape(parts[5]));
+        let raw = unescape(parts.first().unwrap());
+        assert_eq!(is_defined(&raw), *parts.get(1).unwrap() == "true");
+        assert_eq!(normalized(&raw), unescape(parts.get(2).unwrap()));
+        assert_eq!(
+            maybe_add_as_prefix(&raw, "/api/x"),
+            unescape(parts.get(3).unwrap())
+        );
+        assert_eq!(
+            maybe_add_as_suffix(&raw, "/api/x/"),
+            unescape(parts.get(4).unwrap())
+        );
+        assert_eq!(as_root_path(&raw), unescape(parts.get(5).unwrap()));
         seen += 1;
     }
     assert_eq!(seen, 11);
@@ -464,11 +508,11 @@ fn socks_proxy_url_matches_original() {
         };
         let parts: Vec<&str> = rest.splitn(5, '|').collect();
         assert_eq!(parts.len(), 5, "{line}");
-        let enabled = parts[0] == "true";
-        let version: i32 = parts[1].parse().unwrap();
-        let host = unescape(parts[2]);
-        let port = unescape(parts[3]);
-        let expected = parts[4];
+        let enabled = *parts.first().unwrap() == "true";
+        let version: i32 = parts.get(1).unwrap().parse().unwrap();
+        let host = unescape(parts.get(2).unwrap());
+        let port = unescape(parts.get(3).unwrap());
+        let expected = *parts.get(4).unwrap();
         let actual = build_socks_proxy_url(enabled, version, &host, &port);
         if expected == "null" {
             assert_eq!(actual.unwrap(), None);
@@ -478,7 +522,21 @@ fn socks_proxy_url_matches_original() {
                 Error::UnsupportedSocksVersion(_) => expected.contains("Unsupported SOCKS"),
                 Error::InvalidSocksPort => expected.contains("port is invalid"),
                 Error::InvalidSocksHost => expected.contains("host is invalid"),
-                _ => false,
+                Error::Io(_)
+                | Error::Zip(_)
+                | Error::Json(_)
+                | Error::Http(_)
+                | Error::InvalidInteger
+                | Error::EmptyVersion
+                | Error::InvalidMapping
+                | Error::NoCompatibleVersion
+                | Error::InvalidPreviewTag
+                | Error::FailedCurrentVersion
+                | Error::InvalidAbout
+                | Error::InvalidDownload
+                | Error::BundledWebUiMissing
+                | Error::UnableToSetup
+                | Error::Config(_) => false,
             };
             assert!(matches, "{line}");
         } else {

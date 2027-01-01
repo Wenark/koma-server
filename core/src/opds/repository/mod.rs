@@ -103,9 +103,9 @@ pub async fn execute(conn: &Connection, sql: &Sql) -> OpdsResult<()> {
 pub fn int_at(row: &Row, index: usize) -> OpdsResult<i64> {
     match row.get_value(index)? {
         Value::Integer(number) => Ok(number),
-        _ => Err(OpdsError::Internal(format!(
-            "expected an integer at column {index}"
-        ))),
+        Value::Null | Value::Real(_) | Value::Text(_) | Value::Blob(_) => Err(OpdsError::Internal(
+            format!("expected an integer at column {index}"),
+        )),
     }
 }
 
@@ -113,7 +113,7 @@ pub fn opt_int_at(row: &Row, index: usize) -> OpdsResult<Option<i64>> {
     match row.get_value(index)? {
         Value::Null => Ok(None),
         Value::Integer(number) => Ok(Some(number)),
-        _ => Err(OpdsError::Internal(format!(
+        Value::Real(_) | Value::Text(_) | Value::Blob(_) => Err(OpdsError::Internal(format!(
             "expected an integer or null at column {index}"
         ))),
     }
@@ -122,9 +122,9 @@ pub fn opt_int_at(row: &Row, index: usize) -> OpdsResult<Option<i64>> {
 pub fn text_at(row: &Row, index: usize) -> OpdsResult<String> {
     match row.get_value(index)? {
         Value::Text(text) => Ok(text),
-        _ => Err(OpdsError::Internal(format!(
-            "expected text at column {index}"
-        ))),
+        Value::Null | Value::Integer(_) | Value::Real(_) | Value::Blob(_) => Err(
+            OpdsError::Internal(format!("expected text at column {index}")),
+        ),
     }
 }
 
@@ -132,36 +132,29 @@ pub fn opt_text_at(row: &Row, index: usize) -> OpdsResult<Option<String>> {
     match row.get_value(index)? {
         Value::Null => Ok(None),
         Value::Text(text) => Ok(Some(text)),
-        _ => Err(OpdsError::Internal(format!(
+        Value::Integer(_) | Value::Real(_) | Value::Blob(_) => Err(OpdsError::Internal(format!(
             "expected text or null at column {index}"
         ))),
     }
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "chapter numbers are stored as Float in the original"
-)]
 pub fn real_f32_at(row: &Row, index: usize) -> OpdsResult<f32> {
     match row.get_value(index)? {
-        Value::Real(number) => Ok(number as f32),
+        Value::Real(number) => Ok(crate::util::to_f32(number)),
         Value::Integer(number) => Ok(int_to_f32(number)),
-        _ => Err(OpdsError::Internal(format!(
+        Value::Null | Value::Text(_) | Value::Blob(_) => Err(OpdsError::Internal(format!(
             "expected a real at column {index}"
         ))),
     }
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "integer chapter numbers fit the original Float column"
-)]
 fn int_to_f32(number: i64) -> f32 {
-    number as f32
+    crate::util::to_f32(number)
 }
 
 pub fn to_i32(number: i64) -> OpdsResult<i32> {
-    i32::try_from(number).map_err(|_| OpdsError::Internal(format!("{number} is out of range")))
+    i32::try_from(number)
+        .map_err(|error| OpdsError::Internal(format!("{number} is out of range: {error}")))
 }
 
 pub fn setting_from_raw<S: std::hash::BuildHasher>(

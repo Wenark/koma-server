@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use std::sync::Arc;
 
 use async_graphql::Request;
@@ -55,7 +56,7 @@ async fn about_server_reports_build_constants_without_auth() {
         ),
     )
     .await;
-    let about = &response["data"]["aboutServer"];
+    let about = response.at("/data/aboutServer");
     assert_eq!(about["name"], "Koma-Server");
     assert_eq!(about["version"], concat!("v", env!("CARGO_PKG_VERSION")));
     assert_eq!(about["revision"], "r2512");
@@ -69,14 +70,15 @@ async fn about_server_reports_build_constants_without_auth() {
         about["discord"],
         "https://github.com/koma-reader/koma-server/discussions"
     );
-    assert_eq!(about["platformInfo"]["headless"], true);
-    assert_eq!(about["platformInfo"]["arch"], std::env::consts::ARCH);
+    about.assert_at("/platformInfo/headless", true);
+    assert_eq!(*about.at("/platformInfo/arch"), std::env::consts::ARCH);
     assert!(
-        about["platformInfo"]["os"]["name"]
+        about
+            .at("/platformInfo/os/name")
             .as_str()
             .is_some_and(|name| !name.is_empty())
     );
-    assert_eq!(about["platformInfo"]["jvm"]["vmName"], "");
+    about.assert_at("/platformInfo/jvm/vmName", "");
     assert_eq!(errors(&response), Vec::<String>::new());
 }
 
@@ -176,7 +178,7 @@ async fn check_for_server_updates_returns_surviving_channel_when_other_fails() {
     .await;
     assert!(errors(&response).is_empty(), "{response}");
     assert_eq!(
-        response["data"]["checkForServerUpdates"],
+        *response.at("/data/checkForServerUpdates"),
         json!([
             {"channel": "Preview", "tag": "v0.2.0-pre.1", "url": "https://example.test/preview"}
         ])
@@ -203,7 +205,7 @@ async fn check_for_server_updates_returns_surviving_channel_when_other_fails() {
     .await;
     assert!(errors(&response).is_empty(), "{response}");
     assert_eq!(
-        response["data"]["checkForServerUpdates"],
+        *response.at("/data/checkForServerUpdates"),
         json!([
             {"channel": "Stable", "tag": "v1.0.0", "url": "https://example.test/stable"}
         ])
@@ -235,7 +237,7 @@ async fn check_for_server_updates_returns_stable_and_preview_releases() {
     let response = run(&schema(), req).await;
     assert!(errors(&response).is_empty(), "{response}");
     assert_eq!(
-        response["data"]["checkForServerUpdates"],
+        *response.at("/data/checkForServerUpdates"),
         json!([
             {"channel": "Stable", "tag": "v2.4.2600", "url": "https://example.test/stable"},
             {"channel": "Preview", "tag": "v2.4.2601", "url": "https://example.test/preview"}
@@ -268,7 +270,7 @@ async fn check_for_server_updates_fails_on_http_error_and_bad_body() {
     )
     .await;
     assert_eq!(errors(&response).len(), 1);
-    assert!(response["data"].is_null());
+    assert!(response.get("data").unwrap().is_null());
 }
 
 #[tokio::test]
@@ -307,9 +309,9 @@ async fn about_web_ui_returns_the_current_webui_info() {
         ),
     )
     .await;
-    assert_eq!(
-        response["data"]["aboutWebUI"],
-        json!({"channel": "STABLE", "tag": "r3518", "updateTimestamp": "1700000000"})
+    response.assert_at(
+        "/data/aboutWebUI",
+        json!({"channel": "STABLE", "tag": "r3518", "updateTimestamp": "1700000000"}),
     );
 }
 
@@ -354,9 +356,9 @@ async fn check_for_web_ui_update_reports_channel_tag_and_availability() {
         ),
     )
     .await;
-    assert_eq!(
-        response["data"]["checkForWebUIUpdate"],
-        json!({"channel": "STABLE", "tag": "r3600", "updateAvailable": true})
+    response.assert_at(
+        "/data/checkForWebUIUpdate",
+        json!({"channel": "STABLE", "tag": "r3600", "updateAvailable": true}),
     );
 }
 
@@ -394,9 +396,9 @@ async fn get_web_ui_update_status_returns_the_current_status() {
         ),
     )
     .await;
-    assert_eq!(
-        response["data"]["getWebUIUpdateStatus"],
-        json!({"info": {"channel": "STABLE", "tag": "r3518"}, "state": "FINISHED", "progress": 0})
+    response.assert_at(
+        "/data/getWebUIUpdateStatus",
+        json!({"info": {"channel": "STABLE", "tag": "r3518"}, "state": "FINISHED", "progress": 0}),
     );
     let response = run(
         &schema(),
@@ -429,10 +431,7 @@ async fn update_web_ui_starts_a_download_when_an_update_is_available() {
         ),
     )
     .await;
-    assert_eq!(
-        response["data"]["updateWebUI"],
-        json!({"clientMutationId": "m1", "updateStatus": {"info": {"tag": "r3600"}, "state": "DOWNLOADING"}})
-    );
+    response.assert_at("/data/updateWebUI",json!({"clientMutationId": "m1", "updateStatus": {"info": {"tag": "r3600"}, "state": "DOWNLOADING"}}));
     assert_eq!(fake.downloads.lock().unwrap().as_slice(), ["r3600"]);
 }
 
@@ -452,10 +451,7 @@ async fn update_web_ui_reports_idle_or_error_without_downloading() {
         ),
     )
     .await;
-    assert_eq!(
-        response["data"]["updateWebUI"],
-        json!({"clientMutationId": null, "updateStatus": {"info": {"tag": "r3518"}, "state": "IDLE"}})
-    );
+    response.assert_at("/data/updateWebUI",json!({"clientMutationId": null, "updateStatus": {"info": {"tag": "r3518"}, "state": "IDLE"}}));
     assert!(current.downloads.lock().unwrap().is_empty());
     let failed = FakeWebUi::new(
         UpdateState::Idle,
@@ -474,10 +470,7 @@ async fn update_web_ui_reports_idle_or_error_without_downloading() {
         ),
     )
     .await;
-    assert_eq!(
-        response["data"]["updateWebUI"]["updateStatus"]["state"],
-        "ERROR"
-    );
+    response.assert_at("/data/updateWebUI/updateStatus/state", "ERROR");
 }
 
 #[tokio::test]
@@ -496,10 +489,7 @@ async fn update_web_ui_returns_the_running_download_and_propagates_check_errors(
         ),
     )
     .await;
-    assert_eq!(
-        response["data"]["updateWebUI"]["updateStatus"]["state"],
-        "DOWNLOADING"
-    );
+    response.assert_at("/data/updateWebUI/updateStatus/state", "DOWNLOADING");
     assert!(downloading.downloads.lock().unwrap().is_empty());
     let broken = FakeWebUi::new(UpdateState::Idle, Some(about(1)), None);
     let response = run(
@@ -515,10 +505,7 @@ async fn update_web_ui_returns_the_running_download_and_propagates_check_errors(
     )
     .await;
     assert_eq!(errors(&response), Vec::<String>::new());
-    assert_eq!(
-        response["data"]["updateWebUI"]["updateStatus"]["state"],
-        "ERROR"
-    );
+    response.assert_at("/data/updateWebUI/updateStatus/state", "ERROR");
 }
 
 #[tokio::test]
@@ -537,9 +524,9 @@ async fn reset_web_ui_update_status_returns_idle() {
         ),
     )
     .await;
-    assert_eq!(
-        response["data"]["resetWebUIUpdateStatus"],
-        json!({"info": {"tag": ""}, "state": "IDLE", "progress": 0})
+    response.assert_at(
+        "/data/resetWebUIUpdateStatus",
+        json!({"info": {"tag": ""}, "state": "IDLE", "progress": 0}),
     );
 }
 
@@ -580,9 +567,9 @@ async fn web_ui_update_status_change_streams_the_current_status_first() {
     );
     let mut stream = schema().execute_stream(req);
     let first = serde_json::to_value(stream.next().await.unwrap()).unwrap();
-    assert_eq!(
-        first["data"]["webUIUpdateStatusChange"],
-        json!({"info": {"tag": "r3518"}, "state": "FINISHED"})
+    first.assert_at(
+        "/data/webUIUpdateStatusChange",
+        json!({"info": {"tag": "r3518"}, "state": "FINISHED"}),
     );
 }
 
@@ -620,7 +607,15 @@ async fn schema_exposes_every_user_slice_root_with_webui_names() {
     let query = "{ __schema { queryType { fields { name } } mutationType { fields { name } } subscriptionType { fields { name } } } }";
     let response = run(&schema(), request(&db, visitor(), query)).await;
     let names = |kind: &str| -> Vec<String> {
-        let mut out: Vec<String> = response["data"]["__schema"][kind]["fields"]
+        let mut out: Vec<String> = response
+            .get("data")
+            .unwrap()
+            .get("__schema")
+            .unwrap()
+            .get(kind)
+            .unwrap()
+            .get("fields")
+            .unwrap()
             .as_array()
             .unwrap()
             .iter()
@@ -693,9 +688,9 @@ async fn clear_cookies_and_cache_removes_the_cache_dir() {
     )
     .data(cache_dir);
     let response = run(&schema(), req).await;
-    assert_eq!(
-        response["data"]["clearCookiesAndCache"],
-        json!({"clientMutationId": "w1"})
+    response.assert_at(
+        "/data/clearCookiesAndCache",
+        json!({"clientMutationId": "w1"}),
     );
     assert!(!cache.exists());
 }
@@ -775,9 +770,9 @@ async fn clear_cookies_and_cache_needs_manage_cache_and_auth() {
         ),
     )
     .await;
-    assert_eq!(
-        response["data"]["clearCookiesAndCache"],
-        json!({"clientMutationId": null})
+    response.assert_at(
+        "/data/clearCookiesAndCache",
+        json!({"clientMutationId": null}),
     );
 }
 

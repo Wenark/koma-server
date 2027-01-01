@@ -46,10 +46,12 @@ pub(crate) fn row_opt_i64(row: &Row, idx: usize) -> Result<Option<i64>, GraphqlE
     match row.get_value(idx)? {
         Value::Null => Ok(None),
         Value::Integer(val) => Ok(Some(val)),
-        other => Err(GraphqlError::ExpectedIntegerOrNull {
-            col: idx,
-            got: Box::new(other),
-        }),
+        other @ (Value::Real(_) | Value::Text(_) | Value::Blob(_)) => {
+            Err(GraphqlError::ExpectedIntegerOrNull {
+                col: idx,
+                got: Box::new(other),
+            })
+        }
     }
 }
 
@@ -74,21 +76,18 @@ pub(crate) fn row_opt_bool(row: &Row, idx: usize) -> Result<Option<bool>, Graphq
 pub(crate) fn row_f64(row: &Row, idx: usize) -> Result<f64, GraphqlError> {
     match row.get_value(idx)? {
         Value::Real(val) => Ok(val),
-        Value::Integer(val) =>
-        {
-            #[expect(clippy::cast_precision_loss, reason = "SQLite numeric affinity")]
-            Ok(val as f64)
+        Value::Integer(val) => Ok(num_traits::ToPrimitive::to_f64(&val).unwrap_or(f64::NAN)),
+        other @ (Value::Null | Value::Text(_) | Value::Blob(_)) => {
+            Err(GraphqlError::ExpectedReal {
+                col: idx,
+                got: Box::new(other),
+            })
         }
-        other => Err(GraphqlError::ExpectedReal {
-            col: idx,
-            got: Box::new(other),
-        }),
     }
 }
 
 pub(crate) fn row_f32(row: &Row, idx: usize) -> Result<f32, GraphqlError> {
-    #[expect(clippy::cast_possible_truncation, reason = "GraphQL Float is f32/f64")]
-    Ok(row_f64(row, idx)? as f32)
+    Ok(crate::util::to_f32(row_f64(row, idx)?))
 }
 
 pub(crate) fn row_string(row: &Row, idx: usize) -> Result<String, GraphqlError> {
@@ -99,9 +98,11 @@ pub(crate) fn row_opt_string(row: &Row, idx: usize) -> Result<Option<String>, Gr
     match row.get_value(idx)? {
         Value::Null => Ok(None),
         Value::Text(val) => Ok(Some(val)),
-        other => Err(GraphqlError::ExpectedTextOrNull {
-            col: idx,
-            got: Box::new(other),
-        }),
+        other @ (Value::Integer(_) | Value::Real(_) | Value::Blob(_)) => {
+            Err(GraphqlError::ExpectedTextOrNull {
+                col: idx,
+                got: Box::new(other),
+            })
+        }
     }
 }

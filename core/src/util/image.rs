@@ -44,7 +44,8 @@ pub fn find_image_type(bytes: &[u8]) -> Option<ImageType> {
     }
     let mut head = [0u8; 12];
     let length = bytes.len().min(head.len());
-    head[..length].copy_from_slice(&bytes[..length]);
+    head.get_mut(..length)?
+        .copy_from_slice(bytes.get(..length)?);
     if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return Some(ImageType::Jpeg);
     }

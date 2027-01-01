@@ -196,7 +196,14 @@ fn parse(xml: &str) -> Result<BTreeMap<String, String>, Error> {
                 append(&mut current, &decoded);
             }
             Event::Eof => return Ok(values),
-            _ => {}
+            Event::Start(_)
+            | Event::End(_)
+            | Event::Empty(_)
+            | Event::CData(_)
+            | Event::Comment(_)
+            | Event::Decl(_)
+            | Event::PI(_)
+            | Event::DocType(_) => {}
         }
     }
 }
@@ -226,9 +233,9 @@ mod tests {
 
     #[test]
     fn round_trips_java_properties_xml_with_entities() {
-        let dir = std::env::temp_dir().join(format!("suwayomi-prefs-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let path = dir.join("tracker.xml");
-        let _ = std::fs::remove_dir_all(&dir);
         let mut prefs = SharedPrefs::open(path.clone()).unwrap();
         prefs.set("pref_mangasync_password_1_2", "a&b<c>\"d'".to_owned());
         prefs.set("track_token_expired_1_2", "true".to_owned());
@@ -248,14 +255,12 @@ mod tests {
         );
         assert_eq!(reopened.get("track_token_expired_1_2"), Some("true"));
         assert_eq!(reopened.get("missing"), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn reads_a_kotlin_written_file_and_removes_it_when_empty() {
-        let dir = std::env::temp_dir().join(format!("suwayomi-prefs-kt-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let path = dir.join("jwt.xml");
         std::fs::write(
             &path,
@@ -269,13 +274,12 @@ mod tests {
         prefs.remove("empty");
         prefs.save().unwrap();
         assert!(!path.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn tracker_store_keeps_credentials_and_flags_across_reopen() {
-        let dir = std::env::temp_dir().join(format!("suwayomi-tracker-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let path = dir.join("settings").join("tracker.xml");
         let store = FileStore::open(path.clone()).unwrap();
         store.put_string("pref_mangasync_username_1_2", "bob".to_owned());
@@ -295,7 +299,6 @@ mod tests {
         let last = FileStore::open(path).unwrap();
         assert_eq!(last.get_string("pref_mangasync_username_1_2"), None);
         assert_eq!(last.get_bool("track_token_expired_1_2"), Some(false));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -303,8 +306,8 @@ mod tests {
         use crate::preferences::TrackerPreferences;
         use std::sync::Arc;
 
-        let dir = std::env::temp_dir().join(format!("suwayomi-prefs-batch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let path = dir.join("tracker.xml");
         let mut prefs = SharedPrefs::open(path.clone()).unwrap();
         assert!(prefs.set("k", "v".to_owned()));
@@ -324,6 +327,5 @@ mod tests {
         assert_eq!(reopened.get("pref_mangasync_username_1_2"), Some("alice"));
         assert_eq!(reopened.get("pref_mangasync_password_1_2"), Some("secret"));
         assert_eq!(reopened.get("track_token_expired_1_2"), Some("false"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

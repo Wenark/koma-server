@@ -106,7 +106,7 @@ fn sample_backup() -> Backup {
                 url: Some("/ch/1".to_owned()),
                 last_read: Some(1_700_000_500_000),
             }],
-            update_strategy: UpdateStrategy::OnlyFetchOnce as i32,
+            update_strategy: i32::from(UpdateStrategy::OnlyFetchOnce),
             last_modified_at: 1_700_000_600,
             version: 5,
             initialized: true,
@@ -169,19 +169,22 @@ async fn roundtrip_restore_and_export() {
         .await
         .expect("export");
     assert_eq!(exported.backup_manga.len(), 1);
-    let m = &exported.backup_manga[0];
+    let m = exported.backup_manga.first().unwrap();
     assert_eq!(m.title.as_deref(), Some("Test Manga"));
     assert_eq!(m.genre, vec!["Action".to_owned(), "Drama".to_owned()]);
     assert_eq!(m.chapters.len(), 2);
     assert_eq!(m.history.len(), 1);
-    assert_eq!(m.history[0].last_read, Some(1_700_000_500_000));
+    assert_eq!(
+        m.history.first().unwrap().last_read,
+        Some(1_700_000_500_000)
+    );
     assert_eq!(m.tracking.len(), 1);
-    assert_eq!(m.tracking[0].media_id, Some(100));
+    assert_eq!(m.tracking.first().unwrap().media_id, Some(100));
     assert_eq!(m.categories, vec![1]);
     assert_eq!(m.meta.len(), 1);
     assert_eq!(exported.meta.len(), 1);
     assert_eq!(exported.backup_sources.len(), 1);
-    assert_eq!(exported.backup_sources[0].meta.len(), 1);
+    assert_eq!(exported.backup_sources.first().unwrap().meta.len(), 1);
 
     let bytes = create_backup_bytes(&conn, 1, BackupFlags::default())
         .await
@@ -220,11 +223,11 @@ async fn flags_filter_exported_sections() {
     };
     let exported = create_backup(&conn, 1, flags).await.expect("export");
     assert_eq!(exported.backup_manga.len(), 1);
-    assert_eq!(exported.backup_manga[0].chapters.len(), 0);
-    assert_eq!(exported.backup_manga[0].history.len(), 0);
-    assert_eq!(exported.backup_manga[0].tracking.len(), 0);
-    assert_eq!(exported.backup_manga[0].categories.len(), 0);
-    assert_eq!(exported.backup_manga[0].meta.len(), 0);
+    assert_eq!(exported.backup_manga.first().unwrap().chapters.len(), 0);
+    assert_eq!(exported.backup_manga.first().unwrap().history.len(), 0);
+    assert_eq!(exported.backup_manga.first().unwrap().tracking.len(), 0);
+    assert_eq!(exported.backup_manga.first().unwrap().categories.len(), 0);
+    assert_eq!(exported.backup_manga.first().unwrap().meta.len(), 0);
     assert_eq!(exported.meta.len(), 0);
 }
 
@@ -245,10 +248,24 @@ async fn sync_adopt_respects_versions_and_clears_syncing() {
     .expect("initial restore");
 
     let mut older = sample_backup();
-    older.backup_manga[0].version = 1;
-    older.backup_manga[0].favorite = Some(false);
-    older.backup_manga[0].chapters[0].version = 1;
-    older.backup_manga[0].chapters[0].read = false;
+    older.backup_manga.first_mut().unwrap().version = 1;
+    older.backup_manga.first_mut().unwrap().favorite = Some(false);
+    older
+        .backup_manga
+        .first_mut()
+        .unwrap()
+        .chapters
+        .first_mut()
+        .unwrap()
+        .version = 1;
+    older
+        .backup_manga
+        .first_mut()
+        .unwrap()
+        .chapters
+        .first_mut()
+        .unwrap()
+        .read = false;
 
     let raw = encode_raw(&older).expect("encode raw");
     let importer = BackupImporter::new();
@@ -274,8 +291,17 @@ async fn sync_adopt_respects_versions_and_clears_syncing() {
     let exported = create_backup(&conn, 1, BackupFlags::default())
         .await
         .expect("export");
-    assert_eq!(exported.backup_manga[0].favorite, Some(true));
-    assert!(exported.backup_manga[0].chapters[0].read);
+    assert_eq!(exported.backup_manga.first().unwrap().favorite, Some(true));
+    assert!(
+        exported
+            .backup_manga
+            .first()
+            .unwrap()
+            .chapters
+            .first()
+            .unwrap()
+            .read
+    );
 
     let mut rows = conn
         .query("SELECT count(*) FROM mangauser WHERE is_syncing = 1", ())
@@ -308,10 +334,31 @@ async fn sync_converge_bumps_version_and_merges_chapters() {
     .expect("initial restore");
 
     let mut incoming = sample_backup();
-    incoming.backup_manga[0].version = 7;
-    incoming.backup_manga[0].chapters[0].version = 4;
-    incoming.backup_manga[0].chapters[0].last_page_read = 20;
-    incoming.backup_manga[0].chapters[0].bookmark = true;
+    incoming.backup_manga.first_mut().unwrap().version = 7;
+    incoming
+        .backup_manga
+        .first_mut()
+        .unwrap()
+        .chapters
+        .first_mut()
+        .unwrap()
+        .version = 4;
+    incoming
+        .backup_manga
+        .first_mut()
+        .unwrap()
+        .chapters
+        .first_mut()
+        .unwrap()
+        .last_page_read = 20;
+    incoming
+        .backup_manga
+        .first_mut()
+        .unwrap()
+        .chapters
+        .first_mut()
+        .unwrap()
+        .bookmark = true;
 
     perform_restore(
         &conn,
@@ -328,8 +375,11 @@ async fn sync_converge_bumps_version_and_merges_chapters() {
     let exported = create_backup(&conn, 1, BackupFlags::default())
         .await
         .expect("export");
-    assert_eq!(exported.backup_manga[0].version, 8);
-    let ch1 = exported.backup_manga[0]
+    assert_eq!(exported.backup_manga.first().unwrap().version, 8);
+    let ch1 = exported
+        .backup_manga
+        .first()
+        .unwrap()
         .chapters
         .iter()
         .find(|c| c.url.as_deref() == Some("/ch/1"))
@@ -390,7 +440,7 @@ async fn importer_handles_invalid_bytes_and_memo_error() {
     assert_eq!(importer.get_restore_state("bad-1"), None);
 
     let mut bad_memo = sample_backup();
-    bad_memo.backup_manga[0].memo = Some(Bytes::from_static(b"not-json"));
+    bad_memo.backup_manga.first_mut().unwrap().memo = Some(Bytes::from_static(b"not-json"));
     let (_, errors) = perform_restore(
         &conn,
         1,
@@ -421,7 +471,12 @@ async fn importer_handles_invalid_bytes_and_memo_error() {
         Some(BackupRestoreState::Failure)
     );
     assert_eq!(errors.len(), 1);
-    assert!(errors[0].contains("Test Manga [Local source]:"));
+    assert!(
+        errors
+            .first()
+            .unwrap()
+            .contains("Test Manga [Local source]:")
+    );
 }
 
 #[test]
@@ -474,7 +529,7 @@ fn basename_filename_and_cleanup() {
         cleanup_automated_backups(&missing_dir, 2, future_ms).expect("missing dir"),
         0
     );
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -680,8 +735,8 @@ async fn handlers_restore_category_global_meta_source_and_manga() {
         .await
         .expect("global_meta backup");
     assert_eq!(exported_meta.len(), 1);
-    assert_eq!(exported_meta[0].key.as_deref(), Some("gk"));
-    assert_eq!(exported_meta[0].value.as_deref(), Some("gv"));
+    assert_eq!(exported_meta.first().unwrap().key.as_deref(), Some("gk"));
+    assert_eq!(exported_meta.first().unwrap().value.as_deref(), Some("gv"));
 
     source::restore(&conn, 1, &backup.backup_sources)
         .await
@@ -708,7 +763,7 @@ async fn handlers_restore_category_global_meta_source_and_manga() {
     manga::restore(
         &conn,
         1,
-        &backup.backup_manga[0],
+        backup.backup_manga.first().unwrap(),
         &cat_map,
         &source_map,
         &mut errors,
@@ -719,7 +774,7 @@ async fn handlers_restore_category_global_meta_source_and_manga() {
     .await;
     assert_eq!(errors, Vec::<String>::new());
 
-    let mut bad_manga = backup.backup_manga[0].clone();
+    let mut bad_manga = backup.backup_manga.first().unwrap().clone();
     bad_manga.source = Some(999);
     bad_manga.memo = Some(Bytes::from_static(b"[1,2,3]"));
     let empty_sources: HashMap<i64, String> = HashMap::new();
@@ -736,7 +791,7 @@ async fn handlers_restore_category_global_meta_source_and_manga() {
     )
     .await;
     assert_eq!(errors.len(), 1);
-    assert!(errors[0].contains("Test Manga [999]:"));
+    assert!(errors.first().unwrap().contains("Test Manga [999]:"));
 }
 
 #[tokio::test]
@@ -860,12 +915,10 @@ async fn restore_full_backup_applies_settings_but_reports_invalid_chapter() {
     let conversions = reloaded
         .get_json("downloadConversions")
         .expect("downloadConversions");
-    assert_eq!(conversions["application/zip"]["target"], json!("cbz"));
-    assert_eq!(conversions["application/zip"]["callTimeout"], json!("1.5s"));
-    assert_eq!(
-        conversions["application/zip"]["connectTimeout"],
-        json!("2h")
-    );
+    let zip = conversions.get("application/zip").unwrap();
+    assert_eq!(zip.get("target"), Some(&json!("cbz")));
+    assert_eq!(zip.get("callTimeout"), Some(&json!("1.5s")));
+    assert_eq!(zip.get("connectTimeout"), Some(&json!("2h")));
 
     let opds_setting = user_settings_store::get("opdsItemsPerPage").expect("opdsItemsPerPage");
     assert_eq!(
@@ -889,7 +942,7 @@ async fn restore_full_backup_applies_settings_but_reports_invalid_chapter() {
         json!("sync.example 🎌")
     );
 
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
@@ -928,7 +981,7 @@ async fn restore_with_include_server_settings_false_leaves_server_conf_unchanged
     let after = fs::read_to_string(config.file()).expect("read after");
     assert_eq!(after, before);
 
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
@@ -941,7 +994,7 @@ async fn restore_legacy_backup_without_user_settings_populates_user_overrides() 
             global_update_interval: Some(24.0),
             opds_items_per_page: Some(300),
             exclude_unread_chapters: Some(false),
-            koreader_sync_checksum_method: Some(KoreaderSyncChecksumMethod::Filename as i32),
+            koreader_sync_checksum_method: Some(i32::from(KoreaderSyncChecksumMethod::Filename)),
             sync_interval: Some("PT5M".to_owned()),
             ..BackupServerSettings::default()
         })),
@@ -992,7 +1045,7 @@ async fn restore_legacy_backup_without_user_settings_populates_user_overrides() 
         json!("5m")
     );
 
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 async fn verify_settings_export(conn: &crate::db::Connection, config: &ServerConfig) {
@@ -1081,14 +1134,14 @@ fn tachiyomix_17_backup_round_trip_protobuf_tags() {
     let encoded = backup.encode_to_vec();
     let decoded = Backup::decode(encoded.as_slice()).unwrap();
     assert_eq!(decoded.backup_manga.len(), 1);
-    let m = &decoded.backup_manga[0];
+    let m = decoded.backup_manga.first().unwrap();
     assert_eq!(m.status, 8);
     assert_eq!(m.alt_titles, vec!["Alt Name".to_owned()]);
     assert_eq!(m.banner.as_deref(), Some("https://cdn.example/b.png"));
     assert_eq!(m.reading_mode, Some(2));
     assert_eq!(m.trackers.get("anilist").map(String::as_str), Some("4242"));
     assert_eq!(m.chapters.len(), 1);
-    let c = &m.chapters[0];
+    let c = m.chapters.first().unwrap();
     assert_eq!(c.volume.as_deref(), Some("1"));
     assert_eq!(c.number.as_deref(), Some("1"));
     assert_eq!(c.content_access, 3);

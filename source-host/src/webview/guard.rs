@@ -22,11 +22,10 @@ pub(super) async fn check(input: &str, guard: Option<&NetGuard>) -> Result<Url> 
     if !matches!(url.scheme(), "http" | "https") {
         return Err(WebViewError::Blocked(input.to_owned()));
     }
-    if let Some(guard) = guard {
-        guard
-            .check_resolved(&url)
-            .await
-            .map_err(|_| WebViewError::Blocked(input.to_owned()))?;
+    if let Some(guard) = guard
+        && guard.check_resolved(&url).await.is_err()
+    {
+        return Err(WebViewError::Blocked(input.to_owned()));
     }
     Ok(url)
 }

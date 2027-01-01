@@ -217,13 +217,13 @@ fn take_digits(input: &mut &[u8]) -> Option<i64> {
     if len == 0 {
         return None;
     }
-    *input = &input[len..];
+    *input = input.get(len..)?;
     Some(value)
 }
 
 fn take_byte(input: &mut &[u8], expected: u8) -> Option<()> {
     if input.first() == Some(&expected) {
-        *input = &input[1..];
+        *input = input.get(1..)?;
         Some(())
     } else {
         None
@@ -258,11 +258,14 @@ fn civil_days(year: i64, month: i64, day: i64) -> i64 {
 fn zone_offset(rest: &[u8]) -> Option<i64> {
     if let Some(&sign) = rest.first().filter(|&&b| b == b'+' || b == b'-') {
         let digits = rest.get(1..5)?;
+        let &[h1, h2, m1, m2] = digits else {
+            return None;
+        };
         if !digits.iter().all(u8::is_ascii_digit) {
             return None;
         }
-        let hours = i64::from((digits[0] - b'0') * 10 + (digits[1] - b'0'));
-        let minutes = i64::from((digits[2] - b'0') * 10 + (digits[3] - b'0'));
+        let hours = i64::from((h1 - b'0') * 10 + (h2 - b'0'));
+        let minutes = i64::from((m1 - b'0') * 10 + (m2 - b'0'));
         if hours > 23 || minutes > 59 {
             return None;
         }
@@ -273,9 +276,9 @@ fn zone_offset(rest: &[u8]) -> Option<i64> {
     if !prefix.eq_ignore_ascii_case(b"utc") && !prefix.eq_ignore_ascii_case(b"gmt") {
         return None;
     }
-    let mut after = &rest[3..];
+    let mut after = rest.get(3..)?;
     while after.first() == Some(&b' ') {
-        after = &after[1..];
+        after = after.get(1..)?;
     }
     if after.is_empty() || after == b"0" {
         return Some(0);
@@ -285,7 +288,7 @@ fn zone_offset(rest: &[u8]) -> Option<i64> {
         Some(&b'-') => -1,
         _ => return None,
     };
-    after = &after[1..];
+    after = after.get(1..)?;
     let hours = take_digits(&mut after)?;
     take_byte(&mut after, b':')?;
     let minutes = take_digits(&mut after)?;

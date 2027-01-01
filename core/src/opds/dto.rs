@@ -231,14 +231,14 @@ mod tests {
 
     fn parse_fields(fields: &[String]) -> OpdsMangaFilter {
         OpdsMangaFilter {
-            source_id: optional_number(&fields[0]),
-            category_id: optional_number(&fields[1]),
-            status_id: optional_number(&fields[2]),
-            lang_code: optional_string(&fields[3]),
-            genre: optional_string(&fields[4]),
-            sort: optional_string(&fields[5]),
-            filter: optional_string(&fields[6]),
-            primary_filter: match fields[7].as_str() {
+            source_id: optional_number(fields.first().unwrap()),
+            category_id: optional_number(fields.get(1).unwrap()),
+            status_id: optional_number(fields.get(2).unwrap()),
+            lang_code: optional_string(fields.get(3).unwrap()),
+            genre: optional_string(fields.get(4).unwrap()),
+            sort: optional_string(fields.get(5).unwrap()),
+            filter: optional_string(fields.get(6).unwrap()),
+            primary_filter: match fields.get(7).unwrap().as_str() {
                 "SOURCE" => PrimaryFilterType::Source,
                 "CATEGORY" => PrimaryFilterType::Category,
                 "GENRE" => PrimaryFilterType::Genre,
@@ -290,14 +290,14 @@ mod tests {
     fn filters_match_the_original() {
         let data = include_str!("../../tests/fixtures/opds/filter.tsv");
         for row in rows(data) {
-            let input = parse_fields(&row[2..11]);
-            let expected: Vec<String> = row[11..20].to_vec();
-            let result = if row[1] == "identity" {
+            let input = parse_fields(row.get(2..11).unwrap());
+            let expected: Vec<String> = row.get(11..20).unwrap().to_vec();
+            let result = if *row.get(1).unwrap() == "identity" {
                 input
-            } else if let Some(key) = row[1].strip_prefix("without:") {
+            } else if let Some(key) = row.get(1).unwrap().strip_prefix("without:") {
                 input.without(&unhex(key))
             } else {
-                let rest = row[1].strip_prefix("with:").unwrap();
+                let rest = row.get(1).unwrap().strip_prefix("with:").unwrap();
                 let (key, value) = rest.split_once(':').unwrap();
                 input.with(&unhex(key), &unhex(value))
             };
@@ -305,8 +305,8 @@ mod tests {
                 format_fields(&result),
                 expected,
                 "case {} op {}",
-                row[0],
-                row[1]
+                *row.first().unwrap(),
+                *row.get(1).unwrap()
             );
         }
     }

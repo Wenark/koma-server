@@ -21,8 +21,8 @@ fn hex(bytes: &[u8]) -> String {
         .iter()
         .flat_map(|byte| {
             [
-                DIGITS[usize::from(byte >> 4)],
-                DIGITS[usize::from(byte & 15)],
+                *DIGITS.get(usize::from(byte >> 4)).unwrap(),
+                *DIGITS.get(usize::from(byte & 15)).unwrap(),
             ]
         })
         .collect();
@@ -75,7 +75,21 @@ fn render_error(error: &Error) -> String {
         Error::Header(_) | Error::NotModifiedWithoutETag => {
             "EXC|IllegalArgumentException".to_owned()
         }
-        other => format!("ERR|{other}"),
+        other @ (Error::Backup(_)
+        | Error::Io(_)
+        | Error::Json(_)
+        | Error::EmptyBackup
+        | Error::Failed(_)
+        | Error::Content(_)
+        | Error::MissingCursor
+        | Error::MissingETag
+        | Error::Probe(_)
+        | Error::Unauthorized(_)
+        | Error::HttpStatus { .. }
+        | Error::Transport(_)
+        | Error::Storage(_)
+        | Error::RestoreFailed
+        | Error::Cancelled) => format!("ERR|{other}"),
     }
 }
 
@@ -115,10 +129,10 @@ fn expected_request(fields: &[Vec<u8>]) -> String {
 #[test]
 fn seconds_of_millis_matches_kotlin() {
     for fields in rows("secs_of_millis") {
-        let millis: i64 = text(&fields[0]).parse().unwrap();
+        let millis: i64 = text(fields.first().unwrap()).parse().unwrap();
         assert_eq!(
             kotlin::seconds_of_millis(millis).to_string(),
-            text(&fields[1]),
+            text(fields.get(1).unwrap()),
             "millis {millis}"
         );
     }
@@ -127,10 +141,10 @@ fn seconds_of_millis_matches_kotlin() {
 #[test]
 fn millis_of_seconds_matches_kotlin() {
     for fields in rows("millis_of_secs") {
-        let seconds: i64 = text(&fields[0]).parse().unwrap();
+        let seconds: i64 = text(fields.first().unwrap()).parse().unwrap();
         assert_eq!(
             kotlin::millis_of_seconds(seconds).to_string(),
-            text(&fields[1]),
+            text(fields.get(1).unwrap()),
             "seconds {seconds}"
         );
     }
@@ -139,20 +153,20 @@ fn millis_of_seconds_matches_kotlin() {
 #[test]
 fn java_long_matches_kotlin() {
     for fields in rows("java_long") {
-        let input = text(&fields[0]);
+        let input = text(fields.first().unwrap());
         let actual =
             kotlin::java_long(&input).map_or_else(|| "null".to_owned(), |value| value.to_string());
-        assert_eq!(actual, text(&fields[1]), "input {input:?}");
+        assert_eq!(actual, text(fields.get(1).unwrap()), "input {input:?}");
     }
 }
 
 #[test]
 fn java_bool_matches_kotlin() {
     for fields in rows("java_bool") {
-        let input = text(&fields[0]);
+        let input = text(fields.first().unwrap());
         assert_eq!(
             kotlin::java_bool(&input).to_string(),
-            text(&fields[1]),
+            text(fields.get(1).unwrap()),
             "input {input:?}"
         );
     }
@@ -162,7 +176,7 @@ fn java_bool_matches_kotlin() {
 fn newer_history_matches_kotlin() {
     for fields in rows("newer_history") {
         let mut local = BTreeMap::new();
-        for entry in text(&fields[1])
+        for entry in text(fields.get(1).unwrap())
             .split('|')
             .filter(|entry| !entry.is_empty())
         {
@@ -171,16 +185,16 @@ fn newer_history_matches_kotlin() {
         }
         let remote = BackupManga {
             history: vec![BackupHistory {
-                url: Some(text(&fields[2])),
-                last_read: Some(text(&fields[3]).parse().unwrap()),
+                url: Some(text(fields.get(2).unwrap())),
+                last_read: Some(text(fields.get(3).unwrap()).parse().unwrap()),
             }],
             ..BackupManga::default()
         };
         assert_eq!(
             delta::has_newer_history(&local, &remote).to_string(),
-            text(&fields[4]),
+            text(fields.get(4).unwrap()),
             "case {}",
-            text(&fields[0])
+            text(fields.first().unwrap())
         );
     }
 }
@@ -188,9 +202,13 @@ fn newer_history_matches_kotlin() {
 #[test]
 fn tombstone_key_matches_kotlin() {
     for fields in rows("tombstone_key") {
-        let source: i64 = text(&fields[0]).parse().unwrap();
-        let key = delta::chapter_tombstone_key(source, &text(&fields[1]), &text(&fields[2]));
-        assert_eq!(key, text(&fields[3]));
+        let source: i64 = text(fields.first().unwrap()).parse().unwrap();
+        let key = delta::chapter_tombstone_key(
+            source,
+            &text(fields.get(1).unwrap()),
+            &text(fields.get(2).unwrap()),
+        );
+        assert_eq!(key, text(fields.get(3).unwrap()));
     }
 }
 
@@ -200,34 +218,44 @@ fn deleted_chapters_json_matches_kotlin() {
         let (keys, expected) = fields.split_at(fields.len() - 1);
         let keys: Vec<String> = keys.iter().map(|key| text(key)).collect();
         let json = protocol::deleted_chapters_json(&keys).unwrap();
-        assert_eq!(text(&json), text(&expected[0]));
+        assert_eq!(text(&json), text(expected.first().unwrap()));
     }
 }
 
 #[test]
 fn changed_since_matches_kotlin() {
     for fields in rows("changed_since") {
-        let since: i64 = text(&fields[1]).parse().unwrap();
-        let mangas = decode(&fields[2]).backup_manga;
+        let since: i64 = text(fields.get(1).unwrap()).parse().unwrap();
+        let mangas = decode(fields.get(2).unwrap()).backup_manga;
         let changed = delta::changed_since(mangas, since);
         let expected = Backup {
             backup_manga: changed,
             ..Backup::default()
         };
-        assert_eq!(raw(&expected), fields[3], "case {}", text(&fields[0]));
+        assert_eq!(
+            raw(&expected),
+            *fields.get(3).unwrap(),
+            "case {}",
+            text(fields.first().unwrap())
+        );
     }
 }
 
 #[test]
 fn request_body_matches_kotlin() {
     for fields in rows("request_body") {
-        let backup = decode(&fields[1]);
-        assert_eq!(raw(&backup), fields[2], "case {}", text(&fields[0]));
+        let backup = decode(fields.get(1).unwrap());
+        assert_eq!(
+            raw(&backup),
+            *fields.get(2).unwrap(),
+            "case {}",
+            text(fields.first().unwrap())
+        );
         assert_eq!(
             inflate(&body::request_body(&backup, true).unwrap()),
-            fields[2],
+            *fields.get(2).unwrap(),
             "gzip case {}",
-            text(&fields[0])
+            text(fields.first().unwrap())
         );
     }
 }
@@ -235,34 +263,34 @@ fn request_body_matches_kotlin() {
 #[test]
 fn merge_matches_kotlin() {
     for fields in rows("merge") {
-        let name = text(&fields[0]);
-        let last_sync: i64 = text(&fields[1]).parse().unwrap();
-        let syncing = text(&fields[2]) == "1";
-        let local = (text(&fields[3]) == "1").then(|| decode(&fields[4]));
-        let remote = (text(&fields[5]) == "1").then(|| decode(&fields[6]));
+        let name = text(fields.first().unwrap());
+        let last_sync: i64 = text(fields.get(1).unwrap()).parse().unwrap();
+        let syncing = text(fields.get(2).unwrap()) == "1";
+        let local = (text(fields.get(3).unwrap()) == "1").then(|| decode(fields.get(4).unwrap()));
+        let remote = (text(fields.get(5).unwrap()) == "1").then(|| decode(fields.get(6).unwrap()));
         let merged = merge::merge_sync_data(local.as_ref(), remote.as_ref(), last_sync, syncing);
-        assert_eq!(raw(&merged), fields[7], "case {name}");
+        assert_eq!(raw(&merged), *fields.get(7).unwrap(), "case {name}");
     }
 }
 
 #[test]
 fn probe_reply_matches_kotlin() {
     for fields in rows("resp_probe") {
-        let status: u16 = text(&fields[0]).parse().unwrap();
+        let status: u16 = text(fields.first().unwrap()).parse().unwrap();
         let actual = match protocol::probe_reply(status) {
             Ok(supported) => if supported { "1" } else { "0" }.to_owned(),
             Err(error) => render_error(&error),
         };
-        assert_eq!(actual, text(&fields[1]), "status {status}");
+        assert_eq!(actual, text(fields.get(1).unwrap()), "status {status}");
     }
 }
 
 #[test]
 fn merge_reply_matches_kotlin() {
     for fields in rows("resp_merge") {
-        let status: u16 = text(&fields[0]).parse().unwrap();
-        let headers = headers_of(&fields[1]);
-        let actual = match protocol::merge_reply(status, &headers, &fields[2]) {
+        let status: u16 = text(fields.first().unwrap()).parse().unwrap();
+        let headers = headers_of(fields.get(1).unwrap());
+        let actual = match protocol::merge_reply(status, &headers, fields.get(2).unwrap()) {
             Ok(reply) => format!(
                 "OK|{}|{}|{}|{}",
                 reply.cursor,
@@ -275,9 +303,9 @@ fn merge_reply_matches_kotlin() {
         };
         assert_eq!(
             actual,
-            text(&fields[3]),
+            text(fields.get(3).unwrap()),
             "status {status} headers {:?}",
-            text(&fields[1])
+            text(fields.get(1).unwrap())
         );
     }
 }
@@ -285,47 +313,52 @@ fn merge_reply_matches_kotlin() {
 #[test]
 fn pull_reply_matches_kotlin() {
     for fields in rows("resp_pull") {
-        let last_etag = text(&fields[0]);
-        let status: u16 = text(&fields[1]).parse().unwrap();
-        let headers = headers_of(&fields[2]);
-        let actual = match protocol::pull_reply(status, &last_etag, &headers, &fields[3]) {
-            Ok(protocol::Pull::NotModified(etag)) => format!("NOTMOD|{etag}"),
-            Ok(protocol::Pull::Missing) => "MISSING".to_owned(),
-            Ok(protocol::Pull::Invalid) => "BAD".to_owned(),
-            Ok(protocol::Pull::Remote(etag, backup)) => format!("OK|{etag}|{}", hex(&raw(&backup))),
-            Err(error) => render_error(&error),
-        };
-        assert_eq!(actual, text(&fields[4]), "status {status}");
+        let last_etag = text(fields.first().unwrap());
+        let status: u16 = text(fields.get(1).unwrap()).parse().unwrap();
+        let headers = headers_of(fields.get(2).unwrap());
+        let actual =
+            match protocol::pull_reply(status, &last_etag, &headers, fields.get(3).unwrap()) {
+                Ok(protocol::Pull::NotModified(etag)) => format!("NOTMOD|{etag}"),
+                Ok(protocol::Pull::Missing) => "MISSING".to_owned(),
+                Ok(protocol::Pull::Invalid) => "BAD".to_owned(),
+                Ok(protocol::Pull::Remote(etag, backup)) => {
+                    format!("OK|{etag}|{}", hex(&raw(&backup)))
+                }
+                Err(error) => render_error(&error),
+            };
+        assert_eq!(actual, text(fields.get(4).unwrap()), "status {status}");
     }
 }
 
 #[test]
 fn push_reply_matches_kotlin() {
     for fields in rows("resp_push") {
-        let status: u16 = text(&fields[0]).parse().unwrap();
-        let headers = headers_of(&fields[1]);
+        let status: u16 = text(fields.first().unwrap()).parse().unwrap();
+        let headers = headers_of(fields.get(1).unwrap());
         let actual = match protocol::push_reply(status, &headers) {
             Ok(Some(etag)) => format!("OK|{etag}"),
             Ok(None) => "FALSE".to_owned(),
             Err(error) => render_error(&error),
         };
-        assert_eq!(actual, text(&fields[3]), "status {status}");
+        assert_eq!(actual, text(fields.get(3).unwrap()), "status {status}");
     }
 }
 
 #[test]
 fn merge_request_matches_kotlin() {
     for fields in rows("req_merge") {
-        let cursor: i64 = text(&fields[3]).parse().unwrap();
-        let full = text(&fields[4]) == "true";
-        let pending: Vec<String> = fields[5..fields.len() - 1]
+        let cursor: i64 = text(fields.get(3).unwrap()).parse().unwrap();
+        let full = text(fields.get(4).unwrap()) == "true";
+        let pending: Vec<String> = fields
+            .get(5..fields.len() - 1)
+            .unwrap()
             .iter()
             .map(|field| text(field))
             .collect();
         let request = protocol::merge(
-            &text(&fields[0]),
-            &text(&fields[1]),
-            &text(&fields[2]),
+            &text(fields.first().unwrap()),
+            &text(fields.get(1).unwrap()),
+            &text(fields.get(2).unwrap()),
             cursor,
             full,
             &pending,
@@ -339,10 +372,10 @@ fn merge_request_matches_kotlin() {
 fn pull_request_matches_kotlin() {
     for fields in rows("req_pull") {
         let request = protocol::pull(
-            &text(&fields[0]),
-            &text(&fields[1]),
-            &text(&fields[2]),
-            &text(&fields[3]),
+            &text(fields.first().unwrap()),
+            &text(fields.get(1).unwrap()),
+            &text(fields.get(2).unwrap()),
+            &text(fields.get(3).unwrap()),
         );
         assert_eq!(render(request), expected_request(&fields));
     }
@@ -356,10 +389,10 @@ fn push_request_matches_kotlin() {
             ..Backup::default()
         };
         let request = protocol::push(
-            &text(&fields[0]),
-            &text(&fields[1]),
-            &text(&fields[2]),
-            &text(&fields[3]),
+            &text(fields.first().unwrap()),
+            &text(fields.get(1).unwrap()),
+            &text(fields.get(2).unwrap()),
+            &text(fields.get(3).unwrap()),
             &backup,
         );
         assert_eq!(render(request), expected_request(&fields));
@@ -369,14 +402,16 @@ fn push_request_matches_kotlin() {
 #[test]
 fn deletions_request_matches_kotlin() {
     for fields in rows("req_deletions") {
-        let keys: Vec<String> = fields[3..fields.len() - 1]
+        let keys: Vec<String> = fields
+            .get(3..fields.len() - 1)
+            .unwrap()
             .iter()
             .map(|field| text(field))
             .collect();
         let rendered = match protocol::deletions(
-            &text(&fields[0]),
-            &text(&fields[1]),
-            &text(&fields[2]),
+            &text(fields.first().unwrap()),
+            &text(fields.get(1).unwrap()),
+            &text(fields.get(2).unwrap()),
             &keys,
         ) {
             Ok(None) => "NONE".to_owned(),
@@ -391,12 +426,12 @@ fn deletions_request_matches_kotlin() {
 fn event_request_matches_kotlin() {
     for fields in rows("req_event") {
         let status: protocol::EventStatus =
-            serde_json::from_str(&format!("\"{}\"", text(&fields[3]))).unwrap();
-        let message = (text(&fields[4]) == "1").then(|| text(&fields[5]));
+            serde_json::from_str(&format!("\"{}\"", text(fields.get(3).unwrap()))).unwrap();
+        let message = (text(fields.get(4).unwrap()) == "1").then(|| text(fields.get(5).unwrap()));
         let request = protocol::event(
-            &text(&fields[0]),
-            &text(&fields[1]),
-            &text(&fields[2]),
+            &text(fields.first().unwrap()),
+            &text(fields.get(1).unwrap()),
+            &text(fields.get(2).unwrap()),
             status,
             message.as_deref(),
         );
@@ -407,7 +442,11 @@ fn event_request_matches_kotlin() {
 #[test]
 fn probe_request_matches_kotlin() {
     for fields in rows("req_probe") {
-        let request = protocol::probe(&text(&fields[0]), &text(&fields[1]), &text(&fields[2]));
+        let request = protocol::probe(
+            &text(fields.first().unwrap()),
+            &text(fields.get(1).unwrap()),
+            &text(fields.get(2).unwrap()),
+        );
         assert_eq!(render(request), expected_request(&fields));
     }
 }
@@ -555,7 +594,7 @@ mod runtime_checks {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = format!("http://{}", listener.local_addr().unwrap());
         let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
+            axum::serve(listener, router).await.unwrap();
         });
         (host, handle)
     }
@@ -652,6 +691,7 @@ mod runtime_checks {
         );
 
         harness.shutdown().await;
+        drop(harness);
         handle.abort();
     }
 
@@ -730,6 +770,7 @@ mod runtime_checks {
         );
 
         harness.shutdown().await;
+        drop(harness);
         handle.abort();
     }
 
@@ -809,13 +850,13 @@ mod runtime_checks {
         assert_eq!(harness.prefs.sync_cursor(1), 5);
         assert_eq!(
             harness.prefs.pending_deleted_categories(1),
-            [] as [String; 0]
+            <[String; 0]>::default()
         );
         assert_eq!(state.probes.load(Ordering::SeqCst), 2);
         let merges = state.merges.lock().unwrap().clone();
         assert_eq!(merges.len(), 2);
         assert_eq!(
-            merges[1],
+            *merges.get(1).unwrap(),
             (
                 Some("key-b".to_owned()),
                 Some("0".to_owned()),
@@ -825,6 +866,7 @@ mod runtime_checks {
         );
 
         harness.shutdown().await;
+        drop(harness);
         handle.abort();
     }
 }

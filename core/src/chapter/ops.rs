@@ -155,7 +155,8 @@ pub fn select_new_chapter_ids_to_download(
             .auto_download_new_chapters_limit
             .min(chapters_to_consider.len())
     };
-    let limited = &chapters_to_consider[..limit];
+    chapters_to_consider.truncate(limit);
+    let limited = &chapters_to_consider;
 
     let mut seen_ids = HashSet::with_capacity(limited.len());
     let mut limited_numbers = HashSet::with_capacity(limited.len());
@@ -231,10 +232,6 @@ async fn fetch_manga_row(conn: &Connection, manga_id: i32) -> Result<MangaRow> {
     })
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "matches Kotlin Double.toFloat() in ChapterRecognition.parseChapterNumber"
-)]
 fn normalize_fetched_chapters(manga_title: &str, chapters: &mut [SChapter]) {
     let lower_title = lowercase_title(manga_title);
     for chapter in chapters {
@@ -243,7 +240,7 @@ fn normalize_fetched_chapters(manga_title: &str, chapters: &mut [SChapter]) {
             &chapter.name,
             Some(f64::from(chapter.chapter_number)),
         );
-        chapter.chapter_number = parsed as f32;
+        chapter.chapter_number = crate::util::to_f32(parsed);
         chapter.name = sanitize(&chapter.name, manga_title);
         chapter.scanlator = chapter
             .scanlator
@@ -526,7 +523,7 @@ fn partition_chapter_changes(
     for (index, (fetched, real_url)) in prepared.iter().zip(real_urls).rev().enumerate() {
         let existing = by_url.get(fetched.url.as_str()).copied();
         let source_order = i32::try_from(index + 1)
-            .map_err(|_| Error::Invalid("chapter index overflow".to_owned()))?;
+            .map_err(|error| Error::Invalid(format!("chapter index overflow: {error}")))?;
         let mut data = Chapter::from_s_chapter(
             fetched,
             existing.map_or(0, |ch| ch.id),
@@ -1257,7 +1254,7 @@ pub async fn get_recent_chapters(
         if !chapter_cols.is_empty() {
             chapter_cols.push_str(", ");
         }
-        let _ = write!(chapter_cols, "c.{col}");
+        assert!(write!(chapter_cols, "c.{col}").is_ok());
     }
     let sql = format!(
         "SELECT {chapter_cols}, \

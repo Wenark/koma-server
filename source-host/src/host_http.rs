@@ -280,9 +280,11 @@ impl HostHttp {
         let method = reqwest::Method::from_bytes(request.method.as_bytes())
             .map_err(|error| SourceError::Other(error.to_string()))?;
         let url = request.url;
-        let parsed = url::Url::parse(&url).map_err(|_| SourceError::Io {
-            host_unreachable: false,
-        })?;
+        let Ok(parsed) = url::Url::parse(&url) else {
+            return Err(SourceError::Io {
+                host_unreachable: false,
+            });
+        };
         self.guard
             .check(&parsed)
             .map_err(|error| SourceError::Other(error.to_string()))?;
@@ -471,7 +473,7 @@ impl HostHttp {
             Ok(flare) => flare,
             Err(error) => {
                 let error = SourceError::from(error);
-                let _ = tx.send(InflightOutcome::Failed(error.clone()));
+                tx.send_replace(InflightOutcome::Failed(error.clone()));
                 drop(guard);
                 return Err(error);
             }
@@ -479,7 +481,7 @@ impl HostHttp {
         if flare.status != "ok" {
             let error =
                 SourceError::Other(format!("Cloudflare solver reported failure for {host}"));
-            let _ = tx.send(InflightOutcome::Failed(error.clone()));
+            tx.send_replace(InflightOutcome::Failed(error.clone()));
             return Err(error);
         }
         if let Some(target) = &flare.solution.url {
@@ -492,7 +494,7 @@ impl HostHttp {
         }
         let byparr_page = flare.message == "Success" && !flare.solution.has_clearance();
         if byparr_page && request.request.method() != reqwest::Method::GET {
-            let _ = tx.send(InflightOutcome::NotDetected);
+            tx.send_replace(InflightOutcome::NotDetected);
             return Err(SourceError::Other(format!(
                 "Byparr cannot provide a non-GET response for {host}"
             )));
@@ -500,21 +502,21 @@ impl HostHttp {
         if !byparr_page && !flare.message.to_ascii_lowercase().contains("not detected") {
             match self.apply_solution(request, host, &flare.solution) {
                 Ok(user_agent) => {
-                    let _ = tx.send(InflightOutcome::Bypassed {
+                    tx.send_replace(InflightOutcome::Bypassed {
                         user_agent: user_agent.clone(),
                     });
                     drop(guard);
                     return self.replay(request, &user_agent).await;
                 }
                 Err(error) => {
-                    let _ = tx.send(InflightOutcome::Failed(error.clone()));
+                    tx.send_replace(InflightOutcome::Failed(error.clone()));
                     drop(guard);
                     return Err(error);
                 }
             }
         }
         drop(guard);
-        let _ = tx.send(InflightOutcome::NotDetected);
+        tx.send_replace(InflightOutcome::NotDetected);
         self.maybe_fallback_response(request, original_response, host, &flare.solution, settings)
             .await
     }
@@ -715,9 +717,11 @@ fn clone_request(request: &reqwest::Request) -> Result<reqwest::Request, SourceE
 }
 
 fn set_user_agent(request: &mut reqwest::Request, agent: &str) -> Result<(), SourceError> {
-    let agent = reqwest::header::HeaderValue::from_str(agent).map_err(|_| SourceError::Io {
-        host_unreachable: false,
-    })?;
+    let Ok(agent) = reqwest::header::HeaderValue::from_str(agent) else {
+        return Err(SourceError::Io {
+            host_unreachable: false,
+        });
+    };
     request
         .headers_mut()
         .insert(reqwest::header::USER_AGENT, agent);
@@ -888,6 +892,12 @@ fn is_chrome_image_template(html: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn remove_test_dir(path: impl AsRef<std::path::Path>) {
+        if let Err(error) = std::fs::remove_dir_all(path) {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+        }
+    }
+
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -990,7 +1000,10 @@ mod tests {
                     ]
                 }
             })),
-            mode => Json(json!({
+            mode @ (SolverMode::NotDetected
+            | SolverMode::Byparr
+            | SolverMode::Empty
+            | SolverMode::Failure) => Json(json!({
                 "status": if matches!(mode, SolverMode::Failure) { "error" } else { "ok" },
                 "message": if matches!(mode, SolverMode::NotDetected) { "Challenge not detected!" } else { "Success" },
                 "startTimestamp": 1,
@@ -1025,7 +1038,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
+            axum::serve(listener, router).await.unwrap();
         });
         (format!("http://{addr}"), state)
     }
@@ -1067,9 +1080,17 @@ mod tests {
         );
         assert_eq!(state.solver_calls.load(Ordering::SeqCst), 1);
         assert!(
-            state.last_solver_body.lock().unwrap().as_ref().unwrap()["proxy"]["url"].is_string()
+            state
+                .last_solver_body
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .pointer("/proxy/url")
+                .unwrap()
+                .is_string()
         );
-        let _ = std::fs::remove_dir_all(dir);
+        remove_test_dir(dir);
     }
 
     #[tokio::test]
@@ -1086,10 +1107,13 @@ mod tests {
                 assert!(message.contains("Cloudflare bypass currently disabled"));
                 assert!(message.contains("127.0.0.1"));
             }
-            other => panic!("unexpected error: {other:?}"),
+            other @ (SourceError::Http { .. }
+            | SourceError::Io { .. }
+            | SourceError::Unsupported
+            | SourceError::NotFound) => panic!("unexpected error: {other:?}"),
         }
         assert_eq!(state.solver_calls.load(Ordering::SeqCst), 0);
-        let _ = std::fs::remove_dir_all(&dir);
+        remove_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -1115,11 +1139,11 @@ mod tests {
         assert_eq!(state.site_calls.load(Ordering::SeqCst), 2);
 
         let solver_body = state.last_solver_body.lock().unwrap().clone().unwrap();
-        assert_eq!(solver_body["cmd"], json!("request.get"));
-        assert_eq!(solver_body["maxTimeout"], json!(45_000));
-        assert_eq!(solver_body["session"], json!("test-session"));
-        assert_eq!(solver_body["session_ttl_minutes"], json!(20));
-        assert_eq!(solver_body["returnOnlyCookies"], json!(true));
+        assert_eq!(*solver_body.get("cmd").unwrap(), json!("request.get"));
+        assert_eq!(*solver_body.get("maxTimeout").unwrap(), json!(45_000));
+        assert_eq!(*solver_body.get("session").unwrap(), json!("test-session"));
+        assert_eq!(*solver_body.get("session_ttl_minutes").unwrap(), json!(20));
+        assert_eq!(*solver_body.get("returnOnlyCookies").unwrap(), json!(true));
 
         let second = http
             .send(Request::get(format!("{base_url}/protected")))
@@ -1130,7 +1154,7 @@ mod tests {
         assert_eq!(state.solver_calls.load(Ordering::SeqCst), 1);
         assert_eq!(state.site_calls.load(Ordering::SeqCst), 3);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        remove_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -1155,7 +1179,7 @@ mod tests {
         assert_eq!(second.text(), "unlocked");
         assert_eq!(state.solver_calls.load(Ordering::SeqCst), 1);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        remove_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -1197,7 +1221,7 @@ mod tests {
                 );
             }
             assert_eq!(state.solver_calls.load(Ordering::SeqCst), 1);
-            let _ = std::fs::remove_dir_all(&dir);
+            remove_test_dir(&dir);
         }
     }
 
@@ -1219,9 +1243,9 @@ mod tests {
         assert_eq!(response.code, 200);
         assert_eq!(response.text(), "fallback-body");
         let solver_body = state.last_solver_body.lock().unwrap().clone().unwrap();
-        assert_eq!(solver_body["returnOnlyCookies"], json!(false));
+        assert_eq!(*solver_body.get("returnOnlyCookies").unwrap(), json!(false));
 
-        let _ = std::fs::remove_dir_all(&dir);
+        remove_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -1242,9 +1266,9 @@ mod tests {
         assert_eq!(response.code, 403);
         assert_eq!(response.text(), "cf-challenge");
         let solver_body = state.last_solver_body.lock().unwrap().clone().unwrap();
-        assert_eq!(solver_body["returnOnlyCookies"], json!(true));
+        assert_eq!(*solver_body.get("returnOnlyCookies").unwrap(), json!(true));
 
-        let _ = std::fs::remove_dir_all(&dir);
+        remove_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -1270,7 +1294,7 @@ mod tests {
         assert_eq!(ok.text(), "unlocked");
         assert_eq!(state.solver_calls.load(Ordering::SeqCst), 1);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        remove_test_dir(&dir);
     }
 
     #[test]

@@ -21,15 +21,19 @@ pub fn to_json(value: &HoconValue) -> Value {
             Value::Object(map.iter().map(|(k, v)| (k.clone(), to_json(v))).collect())
         }
         HoconValue::Array(items) => Value::Array(items.iter().map(to_json).collect()),
-        HoconValue::Scalar(s) => match s.value_type {
-            ScalarType::Number => s
-                .raw
-                .parse::<serde_json::Number>()
-                .map_or_else(|_| Value::String(s.raw.clone()), Value::Number),
-            ScalarType::Boolean => Value::Bool(s.raw == "true"),
-            ScalarType::Null => Value::Null,
-            _ => Value::String(s.raw.clone()),
-        },
+        HoconValue::Scalar(s) => {
+            if s.value_type == ScalarType::Number {
+                s.raw
+                    .parse::<serde_json::Number>()
+                    .map_or_else(|_| Value::String(s.raw.clone()), Value::Number)
+            } else if s.value_type == ScalarType::Boolean {
+                Value::Bool(s.raw == "true")
+            } else if s.value_type == ScalarType::Null {
+                Value::Null
+            } else {
+                Value::String(s.raw.clone())
+            }
+        }
         _ => Value::Null,
     }
 }
@@ -49,13 +53,13 @@ fn leaves(prefix: &mut Vec<String>, value: &HoconValue, out: &mut Vec<(Vec<Strin
 fn has(config: &HoconValue, path: &[String]) -> bool {
     let mut node = config;
     for key in path {
-        match node {
-            HoconValue::Object(map) => match map.get(key) {
-                Some(next) => node = next,
-                None => return false,
-            },
-            _ => return false,
-        }
+        let HoconValue::Object(map) = node else {
+            return false;
+        };
+        let Some(next) = map.get(key) else {
+            return false;
+        };
+        node = next;
     }
     !matches!(node, HoconValue::Scalar(s) if s.value_type == ScalarType::Null)
 }
@@ -125,13 +129,16 @@ pub(crate) fn upgrade_parsed(user_config: &Config) -> Result<Option<String>, Err
         .iter()
         .filter(|(p, _)| p.first().is_some_and(|f| f == "server"))
     {
-        if path.len() == 2 && has(&reference, path) {
-            updates.insert(path[1].clone(), render(&to_json(value)));
-        } else if path.len() == 2 && EXTRA_SERVER_KEYS.contains(&path[1].as_str()) {
-            extras.push((path[1].clone(), render(&to_json(value))));
-        } else if path.len() > 2 {
-            let map = nested.entry(path[1].clone()).or_default();
-            insert(map, &path[2..], to_json(value));
+        let [_, name, rest @ ..] = path.as_slice() else {
+            continue;
+        };
+        if rest.is_empty() && has(&reference, path) {
+            updates.insert(name.clone(), render(&to_json(value)));
+        } else if rest.is_empty() && EXTRA_SERVER_KEYS.contains(&name.as_str()) {
+            extras.push((name.clone(), render(&to_json(value))));
+        } else if !rest.is_empty() {
+            let map = nested.entry(name.clone()).or_default();
+            insert(map, rest, to_json(value));
         }
     }
     for (key, map) in nested {
@@ -143,7 +150,7 @@ pub(crate) fn upgrade_parsed(user_config: &Config) -> Result<Option<String>, Err
         if !rebuilt.ends_with('\n') {
             rebuilt.push('\n');
         }
-        let _ = writeln!(rebuilt, "server.{key} = {rendered}");
+        assert!(writeln!(rebuilt, "server.{key} = {rendered}").is_ok());
     }
     Ok(Some(rebuilt))
 }

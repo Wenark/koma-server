@@ -846,12 +846,18 @@ mod plan_tests {
         )).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let data = response.data.into_json().unwrap();
-        assert_eq!(data["mangas"]["nodes"][0]["id"], 1);
+        assert_eq!(*data.pointer("/mangas/nodes/0/id").unwrap(), 1);
         assert_eq!(
-            data["mangas"]["edges"][0]["node"]["details"],
+            *data.pointer("/mangas/edges/0/node/details").unwrap(),
             "A long description"
         );
-        assert_eq!(data["mangas"]["edges"][0]["node"]["genre"][0], "Action");
-        assert_eq!(data["mangas"]["pageInfo"]["hasNextPage"], false);
+        assert_eq!(
+            *data.pointer("/mangas/edges/0/node/genre/0").unwrap(),
+            "Action"
+        );
+        assert_eq!(
+            *data.pointer("/mangas/pageInfo/hasNextPage").unwrap(),
+            false
+        );
     }
 }

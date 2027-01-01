@@ -43,6 +43,32 @@ mod transport_tests;
 mod types_loaders_tests;
 
 #[cfg(test)]
+trait JsonAssertions {
+    fn at(&self, path: &str) -> &serde_json::Value;
+    fn assert_at(&self, path: &str, expected: impl Into<serde_json::Value>);
+    fn assert_no_errors(&self);
+}
+
+#[cfg(test)]
+impl JsonAssertions for serde_json::Value {
+    #[track_caller]
+    fn at(&self, path: &str) -> &Self {
+        self.pointer(path)
+            .unwrap_or_else(|| panic!("missing {path} in {self}"))
+    }
+
+    #[track_caller]
+    fn assert_at(&self, path: &str, expected: impl Into<Self>) {
+        assert_eq!(self.at(path), &expected.into(), "{path}");
+    }
+
+    #[track_caller]
+    fn assert_no_errors(&self) {
+        assert!(self.get("errors").is_none_or(Self::is_null), "{self}");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use async_graphql::{
         Context, EmptyMutation, EmptySubscription, InputType, Object, ScalarType, Schema, Value,
@@ -105,23 +131,23 @@ mod tests {
     #[test]
     fn duration_parse_matches_original() {
         for fields in records("duration.parse") {
-            let result = Duration::parse(fields[1]).map(Duration::to_iso_string);
-            assert_text(result, fields[2], fields[3]);
+            let result = Duration::parse(fields.get(1).unwrap()).map(Duration::to_iso_string);
+            assert_text(result, fields.get(2).unwrap(), fields.get(3).unwrap());
         }
     }
 
     #[test]
     fn duration_serialize_matches_original() {
         for fields in records("duration.serialize") {
-            if fields[2] == "ERR" {
+            if *fields.get(2).unwrap() == "ERR" {
                 continue;
             }
-            let result = Duration::parse(fields[1]).map(Duration::to_iso_string);
-            assert_text(result, fields[2], fields[3]);
+            let result = Duration::parse(fields.get(1).unwrap()).map(Duration::to_iso_string);
+            assert_text(result, fields.get(2).unwrap(), fields.get(3).unwrap());
         }
         for fields in records("duration.iso") {
-            let result = Duration::parse(fields[1]).map(Duration::to_iso_string);
-            assert_text(result, fields[2], fields[3]);
+            let result = Duration::parse(fields.get(1).unwrap()).map(Duration::to_iso_string);
+            assert_text(result, fields.get(2).unwrap(), fields.get(3).unwrap());
         }
         assert!(<Duration as ScalarType>::parse(Value::Number(5.into())).is_err());
         assert!(<Duration as ScalarType>::parse(Value::Boolean(true)).is_err());
@@ -130,19 +156,21 @@ mod tests {
     #[test]
     fn long_string_matches_original() {
         for fields in records("long.parse") {
-            let result = <LongString as ScalarType>::parse(Value::String(fields[1].to_owned()))
-                .map(|value| value.value());
-            assert_text(result, fields[2], fields[3]);
+            let result = <LongString as ScalarType>::parse(Value::String(
+                (*fields.get(1).unwrap()).to_owned(),
+            ))
+            .map(|value| value.value());
+            assert_text(result, fields.get(2).unwrap(), fields.get(3).unwrap());
         }
         for fields in records("long.serialize") {
-            let Ok(value) = fields[1].parse::<i64>() else {
+            let Ok(value) = fields.get(1).unwrap().parse::<i64>() else {
                 continue;
             };
             let serialized = <LongString as ScalarType>::to_value(&LongString::new(value));
             assert_text(
                 Ok::<_, ()>(serialized.to_string().trim_matches('"')),
-                fields[2],
-                fields[3],
+                fields.get(2).unwrap(),
+                fields.get(3).unwrap(),
             );
         }
         assert!(<LongString as ScalarType>::parse(Value::Number(5.into())).is_err());
@@ -151,17 +179,21 @@ mod tests {
     #[test]
     fn cursor_matches_original() {
         for fields in records("cursor.parse") {
-            let result = <Cursor as ScalarType>::parse(Value::String(fields[1].to_owned()))
-                .map(|cursor| cursor.0);
-            assert_text(result, fields[2], fields[3]);
+            let result =
+                <Cursor as ScalarType>::parse(Value::String((*fields.get(1).unwrap()).to_owned()))
+                    .map(|cursor| cursor.0);
+            assert_text(result, fields.get(2).unwrap(), fields.get(3).unwrap());
         }
         for fields in records("cursor.literal") {
-            let result = <Cursor as ScalarType>::parse(Value::String(fields[1].to_owned()))
-                .map(|cursor| cursor.0);
-            assert_text(result, fields[2], fields[3]);
+            let result =
+                <Cursor as ScalarType>::parse(Value::String((*fields.get(1).unwrap()).to_owned()))
+                    .map(|cursor| cursor.0);
+            assert_text(result, fields.get(2).unwrap(), fields.get(3).unwrap());
         }
         for fields in records("cursor.serialize") {
-            let Some(inner) = fields[1]
+            let Some(inner) = fields
+                .get(1)
+                .unwrap()
                 .strip_prefix("Cursor(value=")
                 .and_then(|rest| rest.strip_suffix(')'))
             else {
@@ -171,8 +203,8 @@ mod tests {
             let serialized = <Cursor as ScalarType>::to_value(&cursor);
             assert_text(
                 Ok::<_, ()>(serialized.to_string().trim_matches('"')),
-                fields[2],
-                fields[3],
+                fields.get(2).unwrap(),
+                fields.get(3).unwrap(),
             );
         }
         assert!(<Cursor as ScalarType>::parse(Value::Number(5.into())).is_err());
@@ -181,29 +213,46 @@ mod tests {
     #[test]
     fn cursor_split_matches_original() {
         for fields in records("dash") {
-            let cursor = Cursor::new(fields[1]);
+            let cursor = Cursor::new(*fields.get(1).unwrap());
             let (key, value) = cursor_key_value(&cursor);
-            assert_eq!((key, value), (fields[3], fields[4]));
+            assert_eq!(
+                (key, value),
+                (*fields.get(3).unwrap(), *fields.get(4).unwrap())
+            );
         }
         for fields in records("escaped") {
-            let cursor = Cursor::new(fields[1]);
+            let cursor = Cursor::new(*fields.get(1).unwrap());
             let (key, value) = cursor_key_value_escaped(&cursor);
-            assert_eq!((key, value), (fields[3], fields[4]));
+            assert_eq!(
+                (key, value),
+                (*fields.get(3).unwrap(), *fields.get(4).unwrap())
+            );
         }
     }
 
     #[test]
     fn sort_order_matches_original() {
         for fields in records("reversed") {
-            assert_eq!(sort_order_name(sort_order(fields[1]).reversed()), fields[3]);
+            assert_eq!(
+                sort_order_name(sort_order(fields.get(1).unwrap()).reversed()),
+                *fields.get(3).unwrap()
+            );
         }
         for fields in records("maybeSwapNull") {
-            let sort = (fields[1] != "null").then(|| sort_order(fields[1]));
-            assert_eq!(sort_order_name(maybe_swap(sort, None::<&i32>)), fields[3]);
+            let sort =
+                (*fields.get(1).unwrap() != "null").then(|| sort_order(fields.get(1).unwrap()));
+            assert_eq!(
+                sort_order_name(maybe_swap(sort, None::<&i32>)),
+                *fields.get(3).unwrap()
+            );
         }
         for fields in records("maybeSwapValue") {
-            let sort = (fields[1] != "null").then(|| sort_order(fields[1]));
-            assert_eq!(sort_order_name(maybe_swap(sort, Some(&1))), fields[3]);
+            let sort =
+                (*fields.get(1).unwrap() != "null").then(|| sort_order(fields.get(1).unwrap()));
+            assert_eq!(
+                sort_order_name(maybe_swap(sort, Some(&1))),
+                *fields.get(3).unwrap()
+            );
         }
     }
 
@@ -211,29 +260,32 @@ mod tests {
     fn invalid_inputs_match_original() {
         for fields in records("cursor.parseValue") {
             assert!(<Cursor as ScalarType>::parse(Value::Number(5.into())).is_err());
-            assert_eq!(fields[2], "ERR");
+            assert_eq!(*fields.get(2).unwrap(), "ERR");
         }
         for fields in records("cursor.parseLiteral") {
             assert!(<Cursor as ScalarType>::parse(Value::Number(5.into())).is_err());
-            assert_eq!(fields[2], "ERR");
+            assert_eq!(*fields.get(2).unwrap(), "ERR");
         }
         for fields in records("long.parseValue") {
             assert!(<LongString as ScalarType>::parse(Value::Number(5.into())).is_err());
-            assert_eq!(fields[2], "ERR");
+            assert_eq!(*fields.get(2).unwrap(), "ERR");
         }
         for fields in records("long.parseLiteral") {
             assert!(<LongString as ScalarType>::parse(Value::Number(5.into())).is_err());
-            assert_eq!(fields[2], "ERR");
+            assert_eq!(*fields.get(2).unwrap(), "ERR");
         }
         for fields in records("duration.parseValue") {
             assert!(<Duration as ScalarType>::parse(Value::Number(5.into())).is_err());
-            assert_eq!(fields[2], "ERR");
+            assert_eq!(*fields.get(2).unwrap(), "ERR");
         }
         for fields in records("upload.parseValue") {
             assert!(
-                <Upload as InputType>::parse(Some(Value::String(fields[1].to_owned()))).is_err()
+                <Upload as InputType>::parse(Some(Value::String(
+                    (*fields.get(1).unwrap()).to_owned()
+                )))
+                .is_err()
             );
-            assert_eq!(fields[2], "ERR");
+            assert_eq!(*fields.get(2).unwrap(), "ERR");
         }
     }
 
@@ -326,7 +378,11 @@ mod tests {
             .iter()
             .map(|order| sdl.find(&format!("\t{order}")).unwrap())
             .collect();
-        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(
+            positions
+                .windows(2)
+                .all(|pair| *pair.first().unwrap() < *pair.get(1).unwrap())
+        );
         assert!(sdl.contains("enum UserPermission"));
         assert!(sdl.find("INSTALL_EXTENSIONS").unwrap() < sdl.find("MANAGE_CACHE").unwrap());
     }
@@ -337,7 +393,7 @@ mod tests {
             .data(UserType::Visitor)
             .finish();
         let response = visitor.execute("{ secured }").await;
-        assert_eq!(response.errors[0].message, "Unauthorized");
+        assert_eq!(response.errors.first().unwrap().message, "Unauthorized");
 
         let admin = Schema::build(TestQuery, EmptyMutation, EmptySubscription)
             .data(UserType::Admin {
@@ -350,7 +406,10 @@ mod tests {
 
         let missing = Schema::build(TestQuery, EmptyMutation, EmptySubscription).finish();
         let response = missing.execute("{ secured }").await;
-        assert_eq!(response.errors[0].message, "Missing attribute user");
+        assert_eq!(
+            response.errors.first().unwrap().message,
+            "Missing attribute user"
+        );
     }
 
     #[tokio::test]
@@ -383,13 +442,25 @@ mod tests {
             roles: vec![UserRole::User],
         });
         assert_eq!(
-            denied.execute("{ securedPermission }").await.errors[0].message,
+            denied
+                .execute("{ securedPermission }")
+                .await
+                .errors
+                .first()
+                .unwrap()
+                .message,
             "Forbidden"
         );
 
         let visitor = schema_for(UserType::Visitor);
         assert_eq!(
-            visitor.execute("{ securedPermission }").await.errors[0].message,
+            visitor
+                .execute("{ securedPermission }")
+                .await
+                .errors
+                .first()
+                .unwrap()
+                .message,
             "Unauthorized"
         );
     }

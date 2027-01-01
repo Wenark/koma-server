@@ -45,10 +45,9 @@ impl UserOrderBy {
         let op = if greater { ">" } else { "<" };
         match self {
             Self::Id => {
-                let id = cursor
-                    .0
-                    .parse::<i64>()
-                    .map_err(|_| Error::new("Invalid cursor"))?;
+                let id = cursor.0.parse::<i64>().map_err(|error| {
+                    crate::graphql::errors::with_source("Invalid cursor", error)
+                })?;
                 Ok(SqlFragment::new(
                     format!("useraccount.id {op} ?"),
                     vec![SqlValue::Integer(id)],
@@ -56,9 +55,9 @@ impl UserOrderBy {
             }
             Self::Username => {
                 let (id_str, username) = cursor_key_value(cursor);
-                let id = id_str
-                    .parse::<i64>()
-                    .map_err(|_| Error::new("Invalid cursor"))?;
+                let id = id_str.parse::<i64>().map_err(|error| {
+                    crate::graphql::errors::with_source("Invalid cursor", error)
+                })?;
                 Ok(SqlFragment::new(
                     format!(
                         "(useraccount.username {op} ? OR (useraccount.username = ? AND useraccount.id {op} ?))"

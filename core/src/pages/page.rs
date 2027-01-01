@@ -73,13 +73,15 @@ pub async fn get_page_image(
         let url = true_image_url(source.as_ref(), &mut page).await?;
         store::set_page_image_url(context.conn, chapter_id, i64::from(index), &url).await?;
     }
-    let count = i32::try_from(chapter.page_count).map_err(|_| Error::Invalid("page count"))?;
+    let count = i32::try_from(chapter.page_count).or(Err(Error::Invalid("page count")))?;
     let file_name = page_name(index, count);
     let dir = context.paths.cache_dir.clone();
-    cached_image(&dir, &file_name, 0, || {
+    let result = cached_image(&dir, &file_name, 0, || {
         fetch_page(source.as_ref(), &page, progress)
     })
-    .await
+    .await;
+    drop(source);
+    result
 }
 
 async fn fetch_page(
@@ -104,7 +106,7 @@ fn local_page_image(page: &Page, index: i32) -> Result<(Bytes, String), Error> {
 }
 
 fn read_archive_page(archive: &Path, index: i32) -> Result<Vec<u8>, Error> {
-    let position = usize::try_from(index).map_err(|_| Error::Invalid("page index"))?;
+    let position = usize::try_from(index).or(Err(Error::Invalid("page index")))?;
     let file = fs::File::open(archive).map_err(|error| Error::Storage(error.to_string()))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|error| Error::Storage(error.to_string()))?;
     let (_, name) = zip_image_entries(&mut zip)

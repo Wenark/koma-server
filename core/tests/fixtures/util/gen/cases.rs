@@ -1,4 +1,4 @@
-pub const CHAPTER_CASES: &[(&str, &str, f64)] = &[
+pub(crate) const CHAPTER_CASES: &[(&str, &str, f64)] = &[
     ("\u{1f600} Manga", "'0 \u{df}])manga \u{2460} ", 0.0),
     ("Manga!", "\u{3a3} \u{a0}vCH.\u{9} VOL. \u{65e5} ", -1.0),
     ("\u{65e5}\u{672c}\u{8a9e}", "\u{e9} \u{a0}season 0.5 10 Manga version 34 ", 5.0),
@@ -412,7 +412,7 @@ pub const CHAPTER_CASES: &[(&str, &str, f64)] = &[
     ("Manga", "-1", 1.0),
     ("Manga", "1,5", 1.5),
 ];
-pub const SANITIZE_CASES: &[(&str, &str, &str)] = &[
+pub(crate) const SANITIZE_CASES: &[(&str, &str, &str)] = &[
     ("MANGA No.. \u{2003}MANGA no. \u{8a9e} ", "Manga", "MANGA No.. \u{2003}MANGA no. \u{8a9e}"),
     ("999999999999999999999999 manga z Chapter", "Manga!", "999999999999999999999999 manga z Chapter"),
     (".5.5 \u{1c5} \u{130}", "Man ga", ".5.5 \u{1c5} \u{130}"),
@@ -564,7 +564,7 @@ pub const SANITIZE_CASES: &[(&str, &str, &str)] = &[
     ("Extra\u{2460} \u{2003}vol Z1", "\u{1f600} Manga", "Extra\u{2460} \u{2003}vol Z1"),
     ("1.25Versionb bversion Z", "", "1.25Versionb bversion Z"),
 ];
-pub const COMPARE_CASES: &[(&str, &str, i32)] = &[
+pub(crate) const COMPARE_CASES: &[(&str, &str, i32)] = &[
     ("01z\u{1e9e}z", "_\u{65e5}\u{65e5}\u{1f600}", -1),
     ("\u{e9}", "\u{65e5}A10Z", -1),
     (". \u{1f600}", "\u{df}_", -1),

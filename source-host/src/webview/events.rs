@@ -15,13 +15,24 @@ const BODY_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const SESSION_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) fn terminal(event: &Value, policy: Option<&crate::net_guard::NetGuard>) -> bool {
-    match event["method"].as_str() {
+    match event.get("method").and_then(serde_json::Value::as_str) {
         Some("Inspector.targetCrashed" | "Inspector.detached") => true,
-        Some("Network.responseReceived") => {
-            policy.is_some_and(|guard| guard::blocked_peer(&event["params"]["response"], guard))
-        }
-        Some("Network.requestWillBeSent") => policy
-            .is_some_and(|guard| guard::blocked_peer(&event["params"]["redirectResponse"], guard)),
+        Some("Network.responseReceived") => policy.is_some_and(|guard| {
+            guard::blocked_peer(
+                event
+                    .pointer("/params/response")
+                    .unwrap_or(&serde_json::Value::Null),
+                guard,
+            )
+        }),
+        Some("Network.requestWillBeSent") => policy.is_some_and(|guard| {
+            guard::blocked_peer(
+                event
+                    .pointer("/params/redirectResponse")
+                    .unwrap_or(&serde_json::Value::Null),
+                guard,
+            )
+        }),
         _ => false,
     }
 }
@@ -33,7 +44,7 @@ pub(super) struct Rule {
 }
 
 impl Rule {
-    pub fn new(rule: InterceptRule) -> Result<Self> {
+    pub(crate) fn new(rule: InterceptRule) -> Result<Self> {
         Ok(Self {
             substring: rule.url_substring,
             regex: rule.url_regex.as_deref().map(Regex::new).transpose()?,
@@ -41,7 +52,7 @@ impl Rule {
         })
     }
 
-    pub fn matches(&self, url: &str) -> bool {
+    pub(crate) fn matches(&self, url: &str) -> bool {
         self.substring.as_ref().is_none_or(|s| url.contains(s))
             && self.regex.as_ref().is_none_or(|r| r.is_match(url))
     }
@@ -58,19 +69,29 @@ pub(super) struct Progress {
 impl Progress {
     fn update(&mut self, method: &str, p: &Value) {
         match method {
-            "Page.lifecycleEvent" => match p["name"].as_str() {
-                Some("DOMContentLoaded") => self.dom = p["loaderId"].as_str().map(str::to_owned),
-                Some("load") => self.load = p["loaderId"].as_str().map(str::to_owned),
+            "Page.lifecycleEvent" => match p.get("name").and_then(serde_json::Value::as_str) {
+                Some("DOMContentLoaded") => {
+                    self.dom = p
+                        .get("loaderId")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                }
+                Some("load") => {
+                    self.load = p
+                        .get("loaderId")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                }
                 _ => {}
             },
             "Network.requestWillBeSent" => {
-                if let Some(id) = p["requestId"].as_str() {
+                if let Some(id) = p.get("requestId").and_then(serde_json::Value::as_str) {
                     self.inflight.insert(id.to_owned());
                 }
                 self.quiet = None;
             }
             "Network.loadingFinished" | "Network.loadingFailed" => {
-                if let Some(id) = p["requestId"].as_str() {
+                if let Some(id) = p.get("requestId").and_then(serde_json::Value::as_str) {
                     self.inflight.remove(id);
                 }
                 if self.inflight.is_empty() {
@@ -81,7 +102,7 @@ impl Progress {
         }
     }
 
-    pub async fn wait(
+    pub(crate) async fn wait(
         mut rx: watch::Receiver<Self>,
         loader: Option<&str>,
         until: WaitUntil,
@@ -111,7 +132,7 @@ impl Progress {
                     _ = rx.changed() => {}
                 }
             } else {
-                rx.changed().await.map_err(|_| WebViewError::Disconnected)?;
+                rx.changed().await?;
             }
         }
     }
@@ -134,7 +155,7 @@ fn header_bytes(headers: &[(String, String)]) -> usize {
 }
 
 fn capture(p: &Value) -> Result<CapturedRequest> {
-    let req = &p["request"];
+    let req = p.get("request").unwrap_or(&serde_json::Value::Null);
     Ok(CapturedRequest {
         url: string(req, "url")?,
         method: string(req, "method")?,
@@ -147,9 +168,13 @@ fn capture(p: &Value) -> Result<CapturedRequest> {
 }
 
 fn decode_body(value: &Value, remaining: usize) -> Option<Vec<u8>> {
-    let body = value["body"].as_str()?;
+    let body = value.get("body").and_then(serde_json::Value::as_str)?;
     let limit = remaining.min(BODY_BYTES);
-    if value["base64Encoded"] == true {
+    if value
+        .get("base64Encoded")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
         if body.len() > limit.div_ceil(3) * 4 {
             return None;
         }
@@ -190,7 +215,7 @@ impl Tab {
         self.reserve(bytes).await.then_some(item)
     }
 
-    pub async fn enable_fetch(&self, id: &str) -> Result<()> {
+    pub(crate) async fn enable_fetch(&self, id: &str) -> Result<()> {
         for (method, params) in [
             (
                 "Network.enable",
@@ -229,14 +254,20 @@ impl Tab {
             return;
         };
         let tab = Arc::clone(self);
-        let info = &params["targetInfo"];
-        if info["type"] == "page" {
-            let target = info["targetId"].clone();
+        let info = params.get("targetInfo").unwrap_or(&serde_json::Value::Null);
+        if info.get("type").and_then(serde_json::Value::as_str) == Some("page") {
+            let target = info
+                .get("targetId")
+                .unwrap_or(&serde_json::Value::Null)
+                .clone();
             tokio::spawn(async move {
-                let _ = tab
+                if let Err(error) = tab
                     .cdp
                     .call(None, "Target.closeTarget", json!({"targetId":target}))
-                    .await;
+                    .await
+                {
+                    eprintln!("events: Target.closeTarget failed: {error}");
+                }
             });
             return;
         }
@@ -279,10 +310,11 @@ impl Tab {
 
     async fn paused(&self, session: &str, p: &Value) -> Result<()> {
         let id = string(p, "requestId")?;
-        let url = string(&p["request"], "url")?;
+        let url = string(p.get("request").unwrap_or(&serde_json::Value::Null), "url")?;
         let action = self.action(&url).await;
         if action == Some(InterceptAction::Block)
-            || (self.options.block_images && p["resourceType"] == "Image")
+            || (self.options.block_images
+                && p.get("resourceType").and_then(serde_json::Value::as_str) == Some("Image"))
             || !matches!(
                 timeout(self.duration, guard::check(&url, self.guard.as_ref())).await,
                 Ok(Ok(_))
@@ -315,7 +347,9 @@ impl Tab {
     }
 
     async fn document(&self, p: &Value, url: &str) -> Option<String> {
-        if p["resourceType"] != "Document" || p["frameId"] != self.target {
+        if p.get("resourceType").and_then(serde_json::Value::as_str) != Some("Document")
+            || p.get("frameId").and_then(serde_json::Value::as_str) != Some(self.target.as_str())
+        {
             return None;
         }
         let mut document = self.document.lock().await;
@@ -327,15 +361,17 @@ impl Tab {
     }
 
     async fn track(&self, event: &Value, pending: &mut HashMap<String, (CapturedRequest, bool)>) {
-        let params = &event["params"];
-        let Some(id) = params["requestId"].as_str() else {
+        let params = event.get("params").unwrap_or(&serde_json::Value::Null);
+        let Some(id) = params.get("requestId").and_then(serde_json::Value::as_str) else {
             return;
         };
-        match event["method"].as_str() {
+        match event.get("method").and_then(serde_json::Value::as_str) {
             Some("Network.requestWillBeSent") => {
                 pending.remove(id);
                 if pending.len() < 256
-                    && let Some(url) = params["request"]["url"].as_str()
+                    && let Some(url) = params
+                        .pointer("/request/url")
+                        .and_then(serde_json::Value::as_str)
                     && let Some(action @ (InterceptAction::Capture | InterceptAction::CaptureBody)) =
                         self.action(url).await
                     && let Some(item) = self.capture_request(params).await
@@ -348,11 +384,13 @@ impl Tab {
             }
             Some("Network.responseReceived") => {
                 if let Some((item, _)) = pending.get_mut(id) {
-                    let response = &params["response"];
-                    item.status = response["status"]
-                        .as_u64()
+                    let response = params.get("response").unwrap_or(&serde_json::Value::Null);
+                    item.status = response
+                        .get("status")
+                        .and_then(serde_json::Value::as_u64)
                         .and_then(|n| u16::try_from(n).ok());
-                    let response_headers = headers(&response["headers"]);
+                    let response_headers =
+                        headers(response.get("headers").unwrap_or(&serde_json::Value::Null));
                     if self.reserve(header_bytes(&response_headers)).await {
                         item.response_headers = response_headers;
                     }
@@ -360,7 +398,10 @@ impl Tab {
             }
             Some("Network.loadingFinished") => {
                 if let Some((mut item, body)) = pending.remove(id) {
-                    if body && let Some(session) = event["sessionId"].as_str() {
+                    if body
+                        && let Some(session) =
+                            event.get("sessionId").and_then(serde_json::Value::as_str)
+                    {
                         let mut budget = self.capture_budget.lock().await;
                         if *budget > 0
                             && let Ok(value) = self
@@ -386,28 +427,40 @@ impl Tab {
         }
     }
 
-    pub async fn events(self: Arc<Self>, mut events: mpsc::Receiver<Value>, main: bool) {
+    pub(crate) async fn events(self: Arc<Self>, mut events: mpsc::Receiver<Value>, main: bool) {
         let mut pending = HashMap::new();
         while let Some(event) = events.recv().await {
-            let Some(method) = event["method"].as_str() else {
+            let Some(method) = event.get("method").and_then(serde_json::Value::as_str) else {
                 continue;
             };
-            let params = &event["params"];
+            let params = event.get("params").unwrap_or(&serde_json::Value::Null);
             match method {
                 "Target.attachedToTarget" => self.attach_child(params),
                 "Fetch.requestPaused" => {
                     let tab = Arc::clone(&self);
                     tokio::spawn(async move {
-                        let Some(session) = event["sessionId"].as_str() else {
+                        let Some(session) =
+                            event.get("sessionId").and_then(serde_json::Value::as_str)
+                        else {
                             return;
                         };
                         let result = tokio::select! {
                             biased;
                             () = tab.closed.cancelled() => return,
-                            result = tab.paused(session, &event["params"]) => result,
+                            result = tab.paused(session, event.get("params").unwrap_or(&serde_json::Value::Null)) => result,
                         };
                         if let Err(e) = result {
-                            let _ = tab.cdp.call(Some(session),"Fetch.failRequest",json!({"requestId":event["params"]["requestId"],"errorReason":"Failed"})).await;
+                            let params = json!({
+                                "requestId": event.pointer("/params/requestId"),
+                                "errorReason": "Failed"
+                            });
+                            if let Err(error) = tab
+                                .cdp
+                                .call(Some(session), "Fetch.failRequest", params)
+                                .await
+                            {
+                                eprintln!("WebView request cancellation failed: {error}");
+                            }
                             tab.status(e.to_string()).await;
                         }
                     });
@@ -418,7 +471,10 @@ impl Tab {
                 | "Network.loadingFailed"
                 | "Page.lifecycleEvent" => {
                     self.track(&event, &mut pending).await;
-                    if method != "Page.lifecycleEvent" || params["frameId"] == self.target {
+                    if method != "Page.lifecycleEvent"
+                        || params.get("frameId").and_then(serde_json::Value::as_str)
+                            == Some(self.target.as_str())
+                    {
                         self.progress
                             .send_modify(|state| state.update(method, params));
                     }

@@ -476,13 +476,17 @@ mod plan_tests {
             .load(&[1])
             .await
             .unwrap();
-        assert_eq!(latest[&1].id, 1);
+        assert_eq!(latest.get(&1).unwrap().id, 1);
         let chapters = LastReadChapterForMangaDataLoader::new(db, 1)
             .load(&[1, 2, 3])
             .await
             .unwrap();
         assert_eq!(
-            [chapters[&1].id, chapters[&2].id, chapters[&3].id],
+            [
+                chapters.get(&1).unwrap().id,
+                chapters.get(&2).unwrap().id,
+                chapters.get(&3).unwrap().id
+            ],
             [1, 4, 6]
         );
     }

@@ -42,25 +42,25 @@ val sortNames = listOf(
 )
 
 val sb = StringBuilder()
-sb.append("pub const PAGE_NAME_CASES: &[(i32, i32, &str)] = &[\n")
+sb.append("pub(crate) const PAGE_NAME_CASES: &[(i32, i32, &str)] = &[\n")
 for ((index, count) in pageNameCases) {
     sb.append("    (" + grp(index) + ", " + grp(count) + ", " + lit(suwayomi.tachidesk.manga.impl.Page.getPageName(index, count)) + "),\n")
 }
 sb.append("];\n\n")
-sb.append("pub const MIME_CASES: &[(&str, Option<&str>)] = &[\n")
+sb.append("pub(crate) const MIME_CASES: &[(&str, Option<&str>)] = &[\n")
 for (ext in mimeExtensions) {
     sb.append("    (" + lit(ext) + ", " + rsOpt(MimeUtils.guessMimeTypeFromExtension(ext)) + "),\n")
 }
 sb.append("];\n\n")
-sb.append("pub const EXTENSION_CASES: &[(&str, &str, &str)] = &[\n")
+sb.append("pub(crate) const EXTENSION_CASES: &[(&str, &str, &str)] = &[\n")
 for (name in extensionNames) {
     sb.append("    (" + lit(name) + ", " + lit(File(name).extension) + ", " + lit(name.substringAfterLast(".")) + "),\n")
 }
 sb.append("];\n\n")
-sb.append("pub const SORT_INPUT: &[&str] = &[\n")
+sb.append("pub(crate) const SORT_INPUT: &[&str] = &[\n")
 for (name in sortNames) sb.append("    " + lit(name) + ",\n")
 sb.append("];\n\n")
-sb.append("pub const SORT_EXPECTED: &[&str] = &[\n")
+sb.append("pub(crate) const SORT_EXPECTED: &[&str] = &[\n")
 for (name in sortNames.sorted()) sb.append("    " + lit(name) + ",\n")
 sb.append("];\n")
 File("D:/wt/suwa-pages/rust/core/tests/fixtures/pages/gen/page_cases.rs").writeText(sb.toString())

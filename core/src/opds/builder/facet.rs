@@ -122,7 +122,7 @@ fn push_query_display(
     if *has_param {
         out.push('&');
     }
-    let _ = write!(out, "{key}={value}");
+    assert!(write!(out, "{key}={value}").is_ok());
     *has_param = true;
 }
 

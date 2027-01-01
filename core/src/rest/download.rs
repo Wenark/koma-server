@@ -24,7 +24,7 @@ use super::{RestDeps, RestError, authorize, connect, download_as_cbz, flag};
 
 const MODERN: &str = "application/vnd.comicbook+zip";
 
-pub async fn download(
+pub(crate) async fn download(
     State(deps): State<Arc<RestDeps>>,
     method: Method,
     headers: HeaderMap,

@@ -1,4 +1,4 @@
-pub const PAGE_NAME_CASES: &[(i32, i32, &str)] = &[
+pub(crate) const PAGE_NAME_CASES: &[(i32, i32, &str)] = &[
     (0, 0, "001"),
     (0, 1, "001"),
     (0, 9, "001"),
@@ -26,7 +26,7 @@ pub const PAGE_NAME_CASES: &[(i32, i32, &str)] = &[
     (9, 0, "010"),
 ];
 
-pub const MIME_CASES: &[(&str, Option<&str>)] = &[
+pub(crate) const MIME_CASES: &[(&str, Option<&str>)] = &[
     ("jpg", Some("image/jpeg")),
     ("JPG", Some("image/jpeg")),
     ("jpeg", Some("image/jpeg")),
@@ -51,7 +51,7 @@ pub const MIME_CASES: &[(&str, Option<&str>)] = &[
     ("psd", Some("image/x-photoshop")),
 ];
 
-pub const EXTENSION_CASES: &[(&str, &str, &str)] = &[
+pub(crate) const EXTENSION_CASES: &[(&str, &str, &str)] = &[
     ("001.png", "png", "png"),
     ("noext", "", "noext"),
     ("dir.x/file", "", "x/file"),
@@ -64,7 +64,7 @@ pub const EXTENSION_CASES: &[(&str, &str, &str)] = &[
     ("trailing.", "", ""),
 ];
 
-pub const SORT_INPUT: &[&str] = &[
+pub(crate) const SORT_INPUT: &[&str] = &[
     "😀.png",
     ".png",
     "！.png",
@@ -83,7 +83,7 @@ pub const SORT_INPUT: &[&str] = &[
     "𐀀.png",
 ];
 
-pub const SORT_EXPECTED: &[&str] = &[
+pub(crate) const SORT_EXPECTED: &[&str] = &[
     "",
     "001.jpg",
     "001.png",

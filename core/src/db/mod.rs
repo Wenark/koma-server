@@ -82,7 +82,9 @@ async fn open_raw(path: &str) -> turso::Result<(RawDatabase, RawConnection)> {
     }
     for migration in pending {
         if let Err(error) = conn.execute_batch(migration).await {
-            let _ = conn.execute("ROLLBACK", ()).await;
+            if let Err(error) = conn.execute("ROLLBACK", ()).await {
+                eprintln!("mod: execute failed: {error}");
+            }
             return Err(error);
         }
     }

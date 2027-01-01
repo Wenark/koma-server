@@ -54,10 +54,10 @@ mod tests {
     fn epoch_millis_match_the_original() {
         let data = include_str!("../../tests/fixtures/opds/dates.tsv");
         for row in rows(data) {
-            let millis: i64 = row[0].parse().unwrap();
+            let millis: i64 = row.first().unwrap().parse().unwrap();
             assert_eq!(
                 format_epoch_millis_for_opds(millis),
-                row[1],
+                *row.get(1).unwrap(),
                 "epoch millis {millis}"
             );
         }

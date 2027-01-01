@@ -33,7 +33,7 @@ pub struct ComicInfo {
     pub year: Option<i32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Field {
     Title,
     Series,
@@ -60,10 +60,6 @@ enum Field {
 }
 
 impl Field {
-    const fn bit(self) -> u32 {
-        1_u32 << (self as u32)
-    }
-
     fn from_element(name: &str, namespace: &ResolveResult<'_>) -> Option<Self> {
         let unbound = matches!(namespace, ResolveResult::Unbound);
         let tachiyomi = matches!(
@@ -132,7 +128,7 @@ pub fn parse_comic_info(bytes: &[u8]) -> Result<ComicInfo> {
     reader.config_mut().trim_text(false);
     reader.config_mut().allow_dangling_amp = true;
     let mut comic_info = ComicInfo::default();
-    let mut seen_mask = 0_u32;
+    let mut seen = std::collections::HashSet::new();
     let mut depth = 0_usize;
     let mut root_seen = false;
     let mut current: Option<(Field, String)> = None;
@@ -157,10 +153,9 @@ pub fn parse_comic_info(bytes: &[u8]) -> Result<ComicInfo> {
                 } else if depth == 1
                     && let Some(field) = Field::from_element(name, &namespace)
                 {
-                    if seen_mask & field.bit() != 0 {
+                    if !seen.insert(field) {
                         return Err(Error::DuplicateChild);
                     }
-                    seen_mask |= field.bit();
                     current = Some((field, String::new()));
                     depth = 2;
                 } else if depth >= 1 {
@@ -184,10 +179,9 @@ pub fn parse_comic_info(bytes: &[u8]) -> Result<ComicInfo> {
                 } else if depth == 1
                     && let Some(field) = Field::from_element(name, &namespace)
                 {
-                    if seen_mask & field.bit() != 0 {
+                    if !seen.insert(field) {
                         return Err(Error::DuplicateChild);
                     }
-                    seen_mask |= field.bit();
                     assign(&mut comic_info, field, String::new())?;
                 }
             }
@@ -216,7 +210,7 @@ pub fn parse_comic_info(bytes: &[u8]) -> Result<ComicInfo> {
                 }
             }
             Event::Eof => break,
-            _ => {}
+            Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => {}
         }
     }
     Ok(comic_info)

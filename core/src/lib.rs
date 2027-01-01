@@ -26,3 +26,10 @@ pub mod webui;
 pub use suwayomi_config as config;
 pub use suwayomi_track as track;
 pub use suwayomi_track::shared_prefs;
+
+#[cfg(test)]
+fn remove_test_dir(path: impl AsRef<std::path::Path>) {
+    if let Err(error) = std::fs::remove_dir_all(path) {
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+    }
+}

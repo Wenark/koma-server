@@ -214,12 +214,12 @@ fn validate_apk(info: ApkInfo) -> Result<ValidatedApk, Error> {
         .version_name
         .rsplit_once('.')
         .map_or_default(|(prefix, _)| prefix);
-    let lib_version = version_prefix.parse::<f64>().map_err(|_| {
-        rejected(format!(
+    let Ok(lib_version) = version_prefix.parse::<f64>() else {
+        return Err(rejected(format!(
             "Lib version is {}, while only versions {LIB_VERSION_MIN} to {LIB_VERSION_MAX} are allowed",
             info.version_name
-        ))
-    })?;
+        )));
+    };
     if !(LIB_VERSION_MIN..=LIB_VERSION_MAX).contains(&lib_version) {
         return Err(rejected(format!(
             "Lib version is {lib_version}, while only versions {LIB_VERSION_MIN} to {LIB_VERSION_MAX} are allowed"
@@ -279,7 +279,7 @@ fn extension_lang(sources: &[SourceInfo]) -> String {
 }
 
 fn remove_file_if_exists(path: &Path) {
-    let _ = std::fs::remove_file(path);
+    crate::util::fs::report_cleanup(std::fs::remove_file(path));
 }
 
 fn remove_apk_artifacts(dir: &Path, apk_name: &str) {
@@ -293,7 +293,7 @@ fn remove_apk_artifacts(dir: &Path, apk_name: &str) {
         }
     }
     if let Some(assets) = assets_dir(dir, apk_name) {
-        let _ = std::fs::remove_dir_all(assets);
+        crate::util::fs::report_cleanup(std::fs::remove_dir_all(assets));
     }
 }
 
@@ -450,10 +450,13 @@ pub(crate) async fn unload_and_remove_files_keeping<S: std::hash::BuildHasher>(
     }
     let dir = dir.to_path_buf();
     let name = info.apk_name;
-    let _ = tokio::task::spawn_blocking(move || {
+    if let Err(error) = tokio::task::spawn_blocking(move || {
         remove_apk_artifacts(&dir, &name);
     })
-    .await;
+    .await
+    {
+        eprintln!("apk: background task failed: {error}");
+    }
     Ok(())
 }
 
@@ -577,34 +580,47 @@ impl ApkArtifactBackup {
     }
 
     async fn restore(self) {
-        let _ = tokio::task::spawn_blocking(move || {
+        if let Err(error) = tokio::task::spawn_blocking(move || {
             let backup_path = self.backup_dir.path();
             remove_apk_artifacts(&self.dir, &self.apk_name);
-            if self.saved_mask & BACKUP_APK != 0 && valid_filename(&self.apk_name) {
-                let _ = std::fs::copy(backup_path.join("pkg.apk"), self.dir.join(&self.apk_name));
+            if self.saved_mask & BACKUP_APK != 0
+                && valid_filename(&self.apk_name)
+                && let Err(error) =
+                    std::fs::copy(backup_path.join("pkg.apk"), self.dir.join(&self.apk_name))
+            {
+                eprintln!("apk: copy failed: {error}");
             }
             if let Some(jar) = jar_path(&self.dir, &self.apk_name) {
-                if self.saved_mask & BACKUP_JAR != 0 {
-                    let _ = std::fs::copy(backup_path.join("pkg.jar"), &jar);
+                if self.saved_mask & BACKUP_JAR != 0
+                    && let Err(error) = std::fs::copy(backup_path.join("pkg.jar"), &jar)
+                {
+                    eprintln!("apk: copy failed: {error}");
                 }
                 if self.saved_mask & BACKUP_CACHE != 0
                     && let Some(cache) = sources_cache_path(&jar)
+                    && let Err(error) = std::fs::copy(backup_path.join("pkg.sources.json"), cache)
                 {
-                    let _ = std::fs::copy(backup_path.join("pkg.sources.json"), cache);
+                    eprintln!("apk: copy failed: {error}");
                 }
             }
             if self.saved_mask & BACKUP_ASSETS != 0
                 && let Some(assets) = assets_dir(&self.dir, &self.apk_name)
+                && let Err(error) = copy_dir_recursive(&backup_path.join("assets"), &assets)
             {
-                let _ = copy_dir_recursive(&backup_path.join("assets"), &assets);
+                eprintln!("apk: copy dir recursive failed: {error}");
             }
             drop(self.backup_dir);
         })
-        .await;
+        .await
+        {
+            eprintln!("APK restore failed: {error}");
+        }
     }
 
     async fn discard(self) {
-        let _ = tokio::task::spawn_blocking(move || drop(self.backup_dir)).await;
+        if let Err(error) = tokio::task::spawn_blocking(move || drop(self.backup_dir)).await {
+            eprintln!("apk: background task failed: {error}");
+        }
     }
 }
 
@@ -647,18 +663,21 @@ async fn rollback_apk_install(
 ) {
     if let Some(jar_path) = prepared_jar
         && !loaded_ids.is_empty()
-    {
-        let _ = client
+        && let Err(error) = client
             .unload_extension(jar_path.to_owned(), loaded_ids)
-            .await;
+            .await
+    {
+        eprintln!("apk: unload extension failed: {error}");
     }
     backup.restore().await;
     if let Some(existing) = existing
         && let Some(info) = &existing.info
         && prepared_jar.is_some_and(|jar| Path::new(jar) == info.jar_path)
         && !existing.classes.is_empty()
+        && let Err(error) =
+            load_classes(client, &info.jar_path.to_string_lossy(), &existing.classes).await
     {
-        let _ = load_classes(client, &info.jar_path.to_string_lossy(), &existing.classes).await;
+        eprintln!("apk: load classes failed: {error}");
     }
 }
 
@@ -909,7 +928,9 @@ async fn load_classes(
             Ok(sources) => loaded.extend(sources),
             Err(error) => {
                 let ids: Vec<i64> = loaded.iter().map(|source| source.id).collect();
-                let _ = client.unload_extension(jar_path.to_owned(), ids).await;
+                if let Err(error) = client.unload_extension(jar_path.to_owned(), ids).await {
+                    eprintln!("apk: unload extension failed: {error}");
+                }
                 return Err(error.into());
             }
         }
@@ -1127,8 +1148,8 @@ pub(crate) mod fixture {
                 let mut out = host_stdout;
                 while let Ok(Some(line)) = lines.next_line().await {
                     let req: Value = serde_json::from_str(&line).unwrap();
-                    let method = req["method"].as_str().unwrap().to_owned();
-                    let params = req["params"].clone();
+                    let method = req.get("method").unwrap().as_str().unwrap().to_owned();
+                    let params = req.get("params").unwrap().clone();
                     log_ref
                         .lock()
                         .unwrap()
@@ -1136,7 +1157,8 @@ pub(crate) mod fixture {
                     let result = match method.as_str() {
                         "apk.inspect" | "jar.inspect" => inspect_reply.clone(),
                         "apk.toJar" => {
-                            let apk = PathBuf::from(params["apkPath"].as_str().unwrap());
+                            let apk =
+                                PathBuf::from(params.get("apkPath").unwrap().as_str().unwrap());
                             assert_ne!(
                                 apk.parent(),
                                 Some(ext_dir.as_path()),
@@ -1152,7 +1174,8 @@ pub(crate) mod fixture {
                             })
                         }
                         "jar.prepare" => {
-                            let src = PathBuf::from(params["jarPath"].as_str().unwrap());
+                            let src =
+                                PathBuf::from(params.get("jarPath").unwrap().as_str().unwrap());
                             assert_ne!(
                                 src.parent(),
                                 Some(ext_dir.as_path()),
@@ -1169,7 +1192,7 @@ pub(crate) mod fixture {
                             })
                         }
                         "ext.load" => {
-                            let class_name = params["className"].as_str().unwrap();
+                            let class_name = params.get("className").unwrap().as_str().unwrap();
                             let list = sources_by_class
                                 .get(class_name)
                                 .cloned()
@@ -1181,7 +1204,7 @@ pub(crate) mod fixture {
                     };
                     let mut reply = serde_json::to_string(&json!({
                         "jsonrpc": "2.0",
-                        "id": req["id"],
+                        "id": *req.get("id").unwrap(),
                         "result": result,
                     }))
                     .unwrap();
@@ -1189,7 +1212,7 @@ pub(crate) mod fixture {
                     if out.write_all(reply.as_bytes()).await.is_err() {
                         break;
                     }
-                    let _ = out.flush().await;
+                    out.flush().await.unwrap();
                 }
             });
             Box::pin(async move {
@@ -1386,6 +1409,7 @@ mod tests {
         uninstall(&conn, &registry, &dir, &pkg).await.unwrap();
         assert!(registry.get(1001).is_none());
         assert!(registry.get(1002).is_none());
+        drop(registry);
         assert!(!dir.join("tachiyomi-en.demo-v1.4.2.jar").exists());
         assert!(!dir.join("tachiyomi-en.demo-v1.4.2.sources.json").exists());
         assert!(!dir.join("tachiyomi-en.demo-v1.4.2.apk").exists());
@@ -1397,7 +1421,7 @@ mod tests {
         );
 
         assert_uninstalled_demo_rows(&conn, &pkg).await;
-        let _ = std::fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     #[tokio::test]
@@ -1481,11 +1505,14 @@ mod tests {
         assert!(registered.info().is_configurable);
 
         let fallback = registry.get(5003).unwrap();
+        drop(registry);
         assert_eq!(fallback.info().display_name, "Fallback (EN)");
         assert!(!fallback.info().supports_latest);
         assert!(!fallback.info().is_configurable);
+        drop(fallback);
 
         let page = registered.popular(1).await.unwrap();
+        drop(registered);
         assert!(!page.has_next_page);
         assert_eq!(spawns.load(Ordering::SeqCst), 1);
         let calls: Vec<String> = log
@@ -1496,7 +1523,7 @@ mod tests {
             .collect();
         assert_eq!(calls, vec!["ext.load", "ext.load", "source.popular"]);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::remove_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -1521,6 +1548,7 @@ mod tests {
         let err = install_external(&conn, &registry, &dir, "other.apk", b"apk")
             .await
             .unwrap_err();
+        drop(registry);
         assert!(err.to_string().contains("not a Tachiyomi extension"));
         assert!(!dir.join("other.apk").exists());
         assert_no_staging_left(&root, &reject_log, &dir);
@@ -1555,6 +1583,7 @@ mod tests {
             .await
             .unwrap();
         assert!(registry.get(9001).is_none());
+        drop(registry);
         assert!(!dir.join("ext-v1.4.5.jar").exists());
         assert!(
             log.lock()
@@ -1563,7 +1592,7 @@ mod tests {
                 .any(|(method, _)| method == "ext.unload")
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     #[tokio::test]
@@ -1659,9 +1688,10 @@ mod tests {
         assert!(!methods.iter().any(|method| method.starts_with("apk.")));
 
         uninstall(&conn, &registry, &dir, &pkg).await.unwrap();
+        drop(registry);
         assert!(!dir.join("tachiyomi-en.demo-v1.4.2.jar").exists());
         assert_uninstalled_demo_rows(&conn, &pkg).await;
-        let _ = std::fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
     #[tokio::test]
     async fn update_preserves_installed_extension_when_download_fails() {
@@ -1733,6 +1763,7 @@ mod tests {
         );
         assert!(registry.get(1001).is_some());
         assert!(registry.get(1002).is_some());
+        drop(registry);
         assert_installed_demo_rows(&conn, &pkg).await;
         assert!(
             !log.lock()
@@ -1740,7 +1771,7 @@ mod tests {
                 .iter()
                 .any(|(method, _)| method == "ext.unload")
         );
-        let _ = std::fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 
     fn failing_load_host_client(ext_dir: PathBuf) -> HostClient {
@@ -1754,10 +1785,10 @@ mod tests {
                 let mut out = host_stdout;
                 while let Ok(Some(line)) = lines.next_line().await {
                     let req: Value = serde_json::from_str(&line).unwrap();
-                    let reply = match req["method"].as_str().unwrap() {
+                    let reply = match req.get("method").unwrap().as_str().unwrap() {
                         "jar.inspect" => json!({
                             "jsonrpc": "2.0",
-                            "id": req["id"],
+                            "id": *req.get("id").unwrap(),
                             "result": {
                                 "pkgName": "eu.test.ext",
                                 "versionName": "1.4.6",
@@ -1769,13 +1800,15 @@ mod tests {
                             }
                         }),
                         "jar.prepare" => {
-                            let src = PathBuf::from(req["params"]["jarPath"].as_str().unwrap());
+                            let src = PathBuf::from(
+                                req.pointer("/params/jarPath").unwrap().as_str().unwrap(),
+                            );
                             let stem = src.file_stem().unwrap().to_str().unwrap();
                             let dest = ext_dir.join(format!("{stem}.jar"));
                             std::fs::copy(&src, &dest).unwrap();
                             json!({
                                 "jsonrpc": "2.0",
-                                "id": req["id"],
+                                "id": *req.get("id").unwrap(),
                                 "result": {
                                     "jarPath": dest.to_string_lossy(),
                                     "assetsDir": ext_dir.join(format!("{stem}_assets")).to_string_lossy(),
@@ -1785,12 +1818,12 @@ mod tests {
                         }
                         "ext.load" => json!({
                             "jsonrpc": "2.0",
-                            "id": req["id"],
+                            "id": *req.get("id").unwrap(),
                             "error": { "code": -32000, "message": "class load failed" }
                         }),
                         _ => json!({
                             "jsonrpc": "2.0",
-                            "id": req["id"],
+                            "id": *req.get("id").unwrap(),
                             "result": Value::Null
                         }),
                     };
@@ -1799,7 +1832,7 @@ mod tests {
                     if out.write_all(line.as_bytes()).await.is_err() {
                         break;
                     }
-                    let _ = out.flush().await;
+                    out.flush().await.unwrap();
                 }
             });
             Box::pin(async move {
@@ -1850,6 +1883,7 @@ mod tests {
         let failing_registry = SourceRegistry::new();
         failing_registry.set_extensions_dir(dir.clone());
         failing_registry.register(9001, registry.get(9001).unwrap());
+        drop(registry);
         failing_registry.set_host_client(failing_load_host_client(dir.clone()));
 
         assert!(
@@ -1868,6 +1902,7 @@ mod tests {
             b"good-jar-bytes"
         );
         assert!(failing_registry.get(9001).is_some());
+        drop(failing_registry);
         let mut rows = conn
             .query(
                 "SELECT version_code, is_installed FROM extension WHERE pkg_name = ?1",
@@ -1878,6 +1913,6 @@ mod tests {
         let row = rows.next().await.unwrap().unwrap();
         assert_eq!(row.get::<i64>(0).unwrap(), 5);
         assert_eq!(row.get::<i64>(1).unwrap(), 1);
-        let _ = std::fs::remove_dir_all(&root);
+        crate::remove_test_dir(&root);
     }
 }

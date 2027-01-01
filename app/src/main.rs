@@ -82,12 +82,14 @@ async fn serve(mut running: Running) -> Result<(), Error> {
     }
     .map_err(Error::Bind)?;
     #[cfg(unix)]
-    let _ = socket.set_reuseaddr(true);
-    let _ = socket.set_keepalive(true);
+    socket.set_reuseaddr(true).map_err(Error::Bind)?;
+    socket.set_keepalive(true).map_err(Error::Bind)?;
     socket.bind(addr).map_err(Error::Bind)?;
     let listener = socket.listen(1024).map_err(Error::Bind)?;
     let listener = listener.tap_io(|tcp| {
-        let _ = tcp.set_nodelay(true);
+        if let Err(error) = tcp.set_nodelay(true) {
+            eprintln!("TCP_NODELAY failed: {error}");
+        }
     });
     #[cfg(feature = "mimalloc")]
     running.start_background_with_idle_sweep(allocator::collect);
@@ -126,21 +128,18 @@ async fn serve(mut running: Running) -> Result<(), Error> {
 
 async fn shutdown_signal() {
     #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
     {
-        if let Ok(mut term) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => {
+                if let Err(error) = result { eprintln!("signal handler failed: {error}"); }
             }
-        } else {
-            let _ = tokio::signal::ctrl_c().await;
+            _ = term.recv() => {}
         }
+        return;
     }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        eprintln!("signal handler failed: {error}");
     }
 }
 

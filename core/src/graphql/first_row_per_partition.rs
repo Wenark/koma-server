@@ -31,36 +31,42 @@ impl FirstRowPerPartition<'_> {
         let ranked = self.ranked_on.unwrap_or(self.table_from);
         let mut predicate = format!("{} = {}", self.partition_by, self.key_expr);
         if let Some(where_clause) = self.where_clause {
-            let _ = write!(predicate, " AND ({where_clause})");
+            assert!(write!(predicate, " AND ({where_clause})").is_ok());
         }
         let mut sql = format!(
             "SELECT {} FROM (SELECT (SELECT {} FROM {ranked} WHERE {predicate}",
             self.select_columns, self.id_column
         );
         if let Some(key) = descending_key {
-            let _ = write!(
+            assert!(write!(
                 sql,
                 " AND {key} = (SELECT {key} FROM {ranked} WHERE {predicate} ORDER BY {key} DESC LIMIT 1)"
-            );
+            ).is_ok());
         }
         sql.push_str(" ORDER BY ");
         if descending_key.is_none() {
             for (column, direction) in self.order_by {
-                let _ = write!(sql, "{column} {}, ", direction.as_sql());
+                assert!(write!(sql, "{column} {}, ", direction.as_sql()).is_ok());
             }
         }
-        let _ = write!(
-            sql,
-            "{} ASC LIMIT 1) AS first_id FROM {}",
-            self.id_column, self.keys_from
+        assert!(
+            write!(
+                sql,
+                "{} ASC LIMIT 1) AS first_id FROM {}",
+                self.id_column, self.keys_from
+            )
+            .is_ok()
         );
         if let Some(keys_where) = self.keys_where {
-            let _ = write!(sql, " WHERE {keys_where}");
+            assert!(write!(sql, " WHERE {keys_where}").is_ok());
         }
-        let _ = write!(
-            sql,
-            ") AS first_rows INNER JOIN {} ON first_rows.first_id = {}",
-            self.table_from, self.id_column
+        assert!(
+            write!(
+                sql,
+                ") AS first_rows INNER JOIN {} ON first_rows.first_id = {}",
+                self.table_from, self.id_column
+            )
+            .is_ok()
         );
         sql
     }

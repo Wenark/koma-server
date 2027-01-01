@@ -86,7 +86,10 @@ impl From<reqwest::header::InvalidHeaderValue> for TrackError {
 
 pub type TrackResult<T> = Result<T, TrackError>;
 
-#[expect(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "Trackers use static dispatch and do not require Send futures"
+)]
 pub trait Tracker: Send + Sync {
     fn id(&self) -> i32;
 
@@ -207,7 +210,10 @@ pub trait Tracker: Send + Sync {
     }
 }
 
-#[expect(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "Trackers use static dispatch and do not require Send futures"
+)]
 pub trait DeletableTracker: Tracker {
     async fn delete(&self, user_id: i32, track: &Track) -> TrackResult<()>;
 }

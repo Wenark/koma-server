@@ -73,8 +73,13 @@ where
     D: Deserializer<'de>,
 {
     let value = deserializer.deserialize_any(LongVisitor)?;
-    i32::try_from(value)
-        .map_err(|_| D::Error::invalid_value(Unexpected::Signed(value), &"a 32 bit integer"))
+    match i32::try_from(value) {
+        Ok(integer) => Ok(integer),
+        Err(_) => Err(D::Error::invalid_value(
+            Unexpected::Signed(value),
+            &"a 32 bit integer",
+        )),
+    }
 }
 
 struct LongVisitor;
@@ -97,7 +102,10 @@ impl Visitor<'_> for LongVisitor {
     where
         E: DeError,
     {
-        i64::try_from(value).map_err(|_| E::invalid_value(Unexpected::Unsigned(value), &self))
+        match i64::try_from(value) {
+            Ok(integer) => Ok(integer),
+            Err(_) => Err(E::invalid_value(Unexpected::Unsigned(value), &self)),
+        }
     }
 
     fn visit_str<E>(self, value: &str) -> Result<i64, E>

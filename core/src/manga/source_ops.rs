@@ -105,6 +105,7 @@ pub async fn set_source_preference(
     }
     let value = parse_preference_value(pref, raw_value)?;
     let updated = source.set_preference(position, value).await?;
+    drop(source);
     registry.invalidate_filters(source_id);
     Ok(updated)
 }

@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use std::collections::BTreeSet;
 
 use serde_json::Value;
@@ -103,10 +104,13 @@ fn input_value(owner: &str, value: &Value) -> String {
     )
 }
 
-pub fn signature(schema: &Value) -> BTreeSet<String> {
+pub(crate) fn signature(schema: &Value) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for root in ["queryType", "mutationType", "subscriptionType"] {
-        out.insert(format!("root {root} = {}", schema[root]["name"]));
+        out.insert(format!(
+            "root {root} = {}",
+            *schema.get(root).unwrap().get("name").unwrap()
+        ));
     }
     for ty in schema["types"].as_array().into_iter().flatten() {
         let name = ty["name"].as_str().unwrap_or("?");
@@ -163,7 +167,7 @@ fn recorded_query() -> String {
         .and_then(|rest| rest.strip_suffix('\''))
         .unwrap();
     let request: Value = serde_json::from_str(body).unwrap();
-    request["query"].as_str().unwrap().to_owned()
+    request.get("query").unwrap().as_str().unwrap().to_owned()
 }
 
 #[tokio::test]
@@ -174,8 +178,8 @@ async fn schema_matches_recorded_kotlin_introspection() {
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     let ours = response.data.into_json().unwrap();
-    let want = signature(&recorded["data"]["__schema"]);
-    let got = signature(&ours["__schema"]);
+    let want = signature(recorded.at("/data/__schema"));
+    let got = signature(ours.get("__schema").unwrap());
     let missing: Vec<_> = want.difference(&got).collect();
     let extra: Vec<_> = got.difference(&want).collect();
     if let Ok(path) = std::env::var("INTROSPECTION_DIFF_OUT") {

@@ -13,7 +13,10 @@ fn read_head_from(reader: impl Read) -> LocalResult<([u8; 12], usize)> {
     let mut len = 0;
     let mut limited = reader.take(12);
     while len < buf.len() {
-        let read = limited.read(&mut buf[len..])?;
+        let read = limited.read(
+            buf.get_mut(len..)
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData))?,
+        )?;
         if read == 0 {
             break;
         }
@@ -34,7 +37,7 @@ fn name_is_image(
         return Ok(is_image(name, None));
     }
     let (buf, len) = head()?;
-    Ok(is_image(name, Some(&buf[..len])))
+    Ok(is_image(name, buf.get(..len)))
 }
 
 pub fn path_is_image(path: &Path) -> LocalResult<bool> {

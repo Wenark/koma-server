@@ -52,12 +52,12 @@ impl CdpWebView {
     }
 
     pub async fn disabled(&self) {
-        let _ = self
-            .browser
-            .enabled
-            .subscribe()
-            .wait_for(|enabled| !*enabled)
-            .await;
+        let mut enabled = self.browser.enabled.subscribe();
+        while *enabled.borrow_and_update() {
+            if enabled.changed().await.is_err() {
+                break;
+            }
+        }
     }
 
     #[must_use]
@@ -75,7 +75,7 @@ impl CdpWebView {
         let cache = cache.map(std::path::Path::to_path_buf);
         tokio::spawn(async move { browser.clear(&http, cache.as_deref()).await })
             .await
-            .map_err(|_| WebViewError::Disconnected)?
+            .map_err(WebViewError::Worker)?
     }
 
     pub(super) async fn create(
@@ -90,7 +90,7 @@ impl CdpWebView {
             biased;
             () = closed.cancelled() => Err(WebViewError::Disconnected),
             result = timeout(limit, self.create_tab(options, interactive, closed.clone(), limit)) =>
-                result.map_err(|_| WebViewError::Timeout("opening tab"))?,
+                result.or(Err(WebViewError::Timeout("opening tab")))?,
         }?;
         guard.disarm();
         Ok(session)
@@ -106,12 +106,14 @@ impl CdpWebView {
         let lease = self.browser.acquire().await?;
         let mut created = lease.created.lock().await;
         let cdp = lease.cdp.clone();
-        let mut params = json!({"url":"about:blank"});
+        let mut params = serde_json::Map::new();
+        params.insert("url".to_owned(), json!("about:blank"));
         if let Some(context) = &lease.context {
-            params["browserContextId"] = json!(context);
+            params.insert("browserContextId".to_owned(), json!(context));
         }
         let target = string(
-            &cdp.call(None, "Target.createTarget", params).await?,
+            &cdp.call(None, "Target.createTarget", Value::Object(params))
+                .await?,
             "targetId",
         )?;
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -124,7 +126,7 @@ impl CdpWebView {
         };
         let id = tokio::select! {
             () = cdp.closed() => return Err(WebViewError::Disconnected),
-            id = rx => id.map_err(|_| WebViewError::Disconnected)?,
+            id = rx => id?,
         };
         let guard = (!self.browser.config.allow_private_networks).then(|| self.http.guard.clone());
         let events = cdp
@@ -235,9 +237,12 @@ impl Drop for Cleanup {
             let target = std::mem::take(&mut self.target);
             let cdp = self.lease.cdp.clone();
             runtime.spawn(async move {
-                let _ = cdp
+                if let Err(error) = cdp
                     .call(None, "Target.closeTarget", json!({"targetId":target}))
-                    .await;
+                    .await
+                {
+                    eprintln!("session: Target.closeTarget failed: {error}");
+                }
             });
         }
     }
@@ -249,19 +254,19 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub async fn shutdown(&self) -> Result<()> {
+    pub(crate) async fn shutdown(&self) -> Result<()> {
         let _closing = self.tab.closed.clone().drop_guard();
-        let cleanup = self
+        let Some(cleanup) = self
             .cleanup
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(cleanup) = cleanup {
-            timeout(self.tab.duration, cleanup.close())
-                .await
-                .map_err(|_| WebViewError::Timeout("closing tab"))??;
-        }
-        Ok(())
+            .take()
+        else {
+            return Ok(());
+        };
+        timeout(self.tab.duration, cleanup.close())
+            .await
+            .or(Err(WebViewError::Timeout("closing tab")))?
     }
 }
 
@@ -310,22 +315,32 @@ fn same_cookie(a: &Cookie, b: &Cookie) -> bool {
 }
 
 fn cdp_cookie(cookie: &Cookie) -> Value {
-    let mut value = json!({"name":cookie.name,"value":cookie.value,"path":cookie.path,"secure":cookie.secure,"httpOnly":cookie.http_only});
+    let mut value = serde_json::Map::from_iter([
+        ("name".to_owned(), json!(cookie.name)),
+        ("value".to_owned(), json!(cookie.value)),
+        ("path".to_owned(), json!(cookie.path)),
+        ("secure".to_owned(), json!(cookie.secure)),
+        ("httpOnly".to_owned(), json!(cookie.http_only)),
+    ]);
     if cookie.domain.starts_with('.') {
-        value["domain"] = json!(cookie.domain);
+        value.insert("domain".to_owned(), json!(cookie.domain));
     } else {
         let scheme = if cookie.secure { "https" } else { "http" };
-        value["url"] = json!(format!("{scheme}://{}/", cookie.domain));
+        value.insert(
+            "url".to_owned(),
+            json!(format!("{scheme}://{}/", cookie.domain)),
+        );
     }
     if let Some(time) = cookie.expires {
-        value["expires"] = json!(time);
+        value.insert("expires".to_owned(), json!(time));
     }
-    value
+    Value::Object(value)
 }
 
 fn cookie(value: &Value) -> Result<Cookie> {
-    let expires = value["expires"]
-        .as_f64()
+    let expires = value
+        .get("expires")
+        .and_then(serde_json::Value::as_f64)
         .filter(|t| *t >= 0.0)
         .and_then(|time| format!("{:.0}", time.trunc()).parse().ok());
     Ok(Cookie {
@@ -333,8 +348,8 @@ fn cookie(value: &Value) -> Result<Cookie> {
         value: string(value, "value")?,
         domain: string(value, "domain")?,
         path: string(value, "path")?,
-        secure: value["secure"] == true,
-        http_only: value["httpOnly"] == true,
+        secure: value.get("secure").and_then(serde_json::Value::as_bool) == Some(true),
+        http_only: value.get("httpOnly").and_then(serde_json::Value::as_bool) == Some(true),
         expires,
     })
 }
@@ -359,12 +374,12 @@ impl Tab {
             () = self.closed.cancelled() => Err(WebViewError::Disconnected),
             result = timeout(limit, operation) => {
                 self.check_open()?;
-                result.map_err(|_| WebViewError::Timeout(name))?
+                result.or(Err(WebViewError::Timeout(name)))?
             }
         }
     }
 
-    pub async fn call(&self, method: &'static str, params: Value) -> Result<Value> {
+    pub(crate) async fn call(&self, method: &'static str, params: Value) -> Result<Value> {
         self.run(
             self.duration,
             method,
@@ -424,6 +439,7 @@ impl Tab {
                 .await?;
         }
         *synced = current;
+        drop(synced);
         Ok(())
     }
 
@@ -438,7 +454,7 @@ impl Tab {
         Ok(())
     }
 
-    pub async fn eval(&self, script: &str) -> Result<Value> {
+    pub(crate) async fn eval(&self, script: &str) -> Result<Value> {
         let result = self
             .call(
                 "Runtime.evaluate",
@@ -448,10 +464,13 @@ impl Tab {
         if let Some(exception) = result.get("exceptionDetails") {
             return Err(WebViewError::Protocol(exception.to_string()));
         }
-        Ok(result["result"]["value"].clone())
+        Ok(result
+            .pointer("/result/value")
+            .cloned()
+            .unwrap_or(Value::Null))
     }
 
-    pub async fn text(&self, script: &str) -> Result<String> {
+    pub(crate) async fn text(&self, script: &str) -> Result<String> {
         self.eval(script)
             .await?
             .as_str()
@@ -472,8 +491,9 @@ impl Tab {
         let result = self
             .call("Network.getCookies", json!({"urls":[url.as_str()]}))
             .await?;
-        let cookies = result["cookies"]
-            .as_array()
+        let cookies = result
+            .get("cookies")
+            .and_then(serde_json::Value::as_array)
             .into_iter()
             .flatten()
             .map(cookie)
@@ -501,10 +521,11 @@ impl Tab {
         if !changes.is_empty() {
             self.http.sync_cookies(self.generation, &changes)?;
         }
+        drop(synced);
         Ok(cookies)
     }
 
-    pub async fn sync(&self) -> Result<()> {
+    pub(crate) async fn sync(&self) -> Result<()> {
         self.cookies(None).await?;
         let location = self.text("location.href").await?;
         if let Ok(url) = Url::parse(&location)
@@ -525,7 +546,7 @@ impl Tab {
         Ok(())
     }
 
-    pub async fn navigate(
+    pub(crate) async fn navigate(
         &self,
         input: &str,
         headers: &[(String, String)],
@@ -552,10 +573,15 @@ impl Tab {
                 .await;
             *self.document.lock().await = None;
             let result = result?;
-            if let Some(error) = result["errorText"].as_str() {
+            if let Some(error) = result.get("errorText").and_then(serde_json::Value::as_str) {
                 return Err(WebViewError::Protocol(error.to_owned()));
             }
-            Progress::wait(progress, result["loaderId"].as_str(), wait).await?;
+            Progress::wait(
+                progress,
+                result.get("loaderId").and_then(serde_json::Value::as_str),
+                wait,
+            )
+            .await?;
             self.sync().await
         })
         .await
@@ -617,8 +643,10 @@ impl WebViewSession for Session {
                 async {
                     loop {
                         let result = self.tab.eval(&script).await?;
-                        if result[0] == true {
-                            return Ok::<_, WebViewError>(result[1].to_string());
+                        if result.get(0).and_then(Value::as_bool) == Some(true) {
+                            return Ok::<_, WebViewError>(
+                                result.get(1).unwrap_or(&Value::Null).to_string(),
+                            );
                         }
                         sleep(Duration::from_millis(50)).await;
                     }
@@ -662,8 +690,7 @@ impl WebViewSession for Session {
                     tokio::select! {
                         result = rx.changed() => result,
                         result = observed.changed() => result,
-                    }
-                    .map_err(|_| WebViewError::Disconnected)?;
+                    }?;
                 }
             })
             .await?)

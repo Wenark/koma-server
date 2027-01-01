@@ -89,7 +89,7 @@ val scoreValues = listOf(0.0, 1.0, 24.0, 30.0, 49.99, 70.0, 90.0, 100.0)
 val oauth = ALOAuth("tok", "Bearer", 123, 456)
 
 val sb = StringBuilder()
-sb.append("pub const TOKEN_CASES: &[(&str, &str, Option<&str>)] = &[\n")
+sb.append("pub(crate) const TOKEN_CASES: &[(&str, &str, Option<&str>)] = &[\n")
 for ((input, key, _) in tokens) {
     val actual = input.extractToken(key)
     sb.append("    (\"").append(esc(input)).append("\", \"").append(key).append("\", ")
@@ -97,12 +97,12 @@ for ((input, key, _) in tokens) {
 }
 sb.append("];\n\n")
 
-sb.append("pub const SEARCH_CASES: &[(&str, i32, &[&str])] = &[\n")
+sb.append("pub(crate) const SEARCH_CASES: &[(&str, i32, &[&str])] = &[\n")
 sb.append("    (\"").append(esc(searchJson)).append("\", ").append(offset).append(", &[\n")
 for (m in results) sb.append("        \"").append(canonSearch(m.toTrack())).append("\",\n")
 sb.append("    ]),\n];\n\n")
 
-sb.append("pub const SCORE_CASES: &[(&str, u64, &str)] = &[\n")
+sb.append("pub(crate) const SCORE_CASES: &[(&str, u64, &str)] = &[\n")
 for (s in scoreValues) for (t in scoreTypes) {
     val tr = TrackImpl().apply { score = s }
     val r = try { tr.toApiScore(t) } catch (e: Throwable) { "ERR" }
@@ -110,8 +110,8 @@ for (s in scoreValues) for (t in scoreTypes) {
 }
 sb.append("];\n\n")
 
-sb.append("pub const OAUTH_JSON: &str = \"").append(esc(json.encodeToString(oauth))).append("\";\n")
-sb.append("pub const OAUTH_NULL_JSON: &str = \"").append(esc(json.encodeToString<ALOAuth?>(null))).append("\";\n")
+sb.append("pub(crate) const OAUTH_JSON: &str = \"").append(esc(json.encodeToString(oauth))).append("\";\n")
+sb.append("pub(crate) const OAUTH_NULL_JSON: &str = \"").append(esc(json.encodeToString<ALOAuth?>(null))).append("\";\n")
 
 File("rust/track/tests/fixtures/track/gen/cases.rs").writeText(sb.toString(), Charsets.UTF_8)
 println("ok " + results.size)

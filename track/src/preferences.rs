@@ -108,6 +108,7 @@ impl KeyValueStore for MemoryStore {
                 }
             }
         }
+        drop(values);
         Ok(())
     }
 }
@@ -135,6 +136,7 @@ impl FileStore {
             self.snapshot.store(Arc::new(next.snapshot()));
             *prefs = next;
         }
+        drop(prefs);
         Ok(())
     }
 

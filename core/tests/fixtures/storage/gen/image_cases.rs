@@ -1,11 +1,11 @@
-pub struct SaveImageCase {
+pub(crate) struct SaveImageCase {
     pub fixture: &'static str,
     pub mime: Option<&'static str>,
     pub extension: &'static str,
     pub output_mime: &'static str,
 }
 
-pub const SAVE_IMAGE_CASES: &[SaveImageCase] = &[
+pub(crate) const SAVE_IMAGE_CASES: &[SaveImageCase] = &[
     SaveImageCase { fixture: "jpeg.bin", mime: Some("image/jpeg"), extension: "jpg", output_mime: "image/jpeg" },
     SaveImageCase { fixture: "jpeg.bin", mime: Some("IMAGE/JPEG"), extension: "jpg", output_mime: "image/jpeg" },
     SaveImageCase { fixture: "jpeg.bin", mime: Some("image/png"), extension: "jpg", output_mime: "image/jpeg" },
@@ -98,13 +98,13 @@ pub const SAVE_IMAGE_CASES: &[SaveImageCase] = &[
     SaveImageCase { fixture: "empty.bin", mime: None, extension: "jpg", output_mime: "image/jpeg" },
 ];
 
-pub struct FindCase {
+pub(crate) struct FindCase {
     pub entries: &'static [(&'static str, bool)],
     pub target: &'static str,
     pub expected: Option<&'static str>,
 }
 
-pub const FIND_CASES: &[FindCase] = &[
+pub(crate) const FIND_CASES: &[FindCase] = &[
     FindCase { entries: &[("1.webp", false)], target: "1", expected: Some("1.webp") },
     FindCase { entries: &[("1.bmp", false)], target: "1", expected: Some("1.bmp") },
     FindCase { entries: &[("1.tmp", false), ("1.png", false)], target: "1", expected: Some("1.png") },
@@ -119,20 +119,20 @@ pub const FIND_CASES: &[FindCase] = &[
     FindCase { entries: &[], target: "1", expected: None },
 ];
 
-pub struct CachedCase {
+pub(crate) struct CachedCase {
     pub cached: &'static str,
     pub file_path: &'static str,
     pub mime: &'static str,
 }
 
-pub const CACHED_CASES: &[CachedCase] = &[
+pub(crate) const CACHED_CASES: &[CachedCase] = &[
     CachedCase { cached: "1.jpg", file_path: "1", mime: "image/jpg" },
     CachedCase { cached: "1.tmp", file_path: "1", mime: "image/tmp" },
     CachedCase { cached: "cover.png", file_path: "cover", mime: "image/png" },
     CachedCase { cached: "1.webp", file_path: "1", mime: "image/webp" },
 ];
 
-pub const MIME_EXTENSION_CASES: &[(&str, Option<&str>)] = &[
+pub(crate) const MIME_EXTENSION_CASES: &[(&str, Option<&str>)] = &[
     ("image/avif", Some("avif")),
     ("image/bmp", Some("bmp")),
     ("image/gif", Some("gif")),

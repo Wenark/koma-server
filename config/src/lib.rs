@@ -54,6 +54,12 @@ impl std::error::Error for Error {
     }
 }
 
+impl<T> From<std::sync::PoisonError<T>> for Error {
+    fn from(_: std::sync::PoisonError<T>) -> Self {
+        Self::Poisoned
+    }
+}
+
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
@@ -314,7 +320,7 @@ impl ServerConfig {
         &self,
         entries: impl IntoIterator<Item = (&'a str, &'a Value)>,
     ) -> Result<(), Error> {
-        let _guard = self.write_lock.lock().map_err(|_| Error::Poisoned)?;
+        let _guard = self.write_lock.lock()?;
         let current = self.snapshot.load();
         let changes: IndexMap<_, _> = entries
             .into_iter()
@@ -333,7 +339,7 @@ impl ServerConfig {
     }
 
     pub fn reset(&self) -> Result<(), Error> {
-        let _guard = self.write_lock.lock().map_err(|_| Error::Poisoned)?;
+        let _guard = self.write_lock.lock()?;
         let current = self.snapshot.load();
         let preserved = FILE_ONLY_SETTINGS
             .iter()
@@ -357,12 +363,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("suwayomi-core-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
-    }
-
     #[test]
     fn failed_read_keeps_file_and_reset_drops_extra_keys() {
         let dir = tempfile::tempdir().unwrap();
@@ -384,8 +384,8 @@ mod tests {
 
     #[test]
     fn first_start_writes_reference_and_reads_defaults() {
-        let dir = temp("first");
-        let cfg = ServerConfig::open(&dir, HashMap::new()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ServerConfig::open(dir.path(), HashMap::new()).unwrap();
         assert_eq!(fs::read_to_string(cfg.file()).unwrap(), REFERENCE);
         assert_eq!(cfg.get_json("port"), Some(json!(4567)));
         assert_eq!(cfg.get_json("authMode"), Some(json!("NONE")));
@@ -393,8 +393,8 @@ mod tests {
 
     #[test]
     fn set_writes_file_and_memory_and_skips_equal_values() {
-        let dir = temp("set");
-        let cfg = ServerConfig::open(&dir, HashMap::new()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ServerConfig::open(dir.path(), HashMap::new()).unwrap();
         cfg.set("authMode", &json!("UI_LOGIN")).unwrap();
         cfg.set("webUIUpdateCheckInterval", &json!(23.0)).unwrap();
         let text = fs::read_to_string(cfg.file()).unwrap();
@@ -405,8 +405,8 @@ mod tests {
 
     #[test]
     fn set_matches_the_original_file_byte_for_byte() {
-        let dir = temp("jvm");
-        let cfg = ServerConfig::open(&dir, HashMap::new()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ServerConfig::open(dir.path(), HashMap::new()).unwrap();
         cfg.set("webUIFlavor", &json!("VUI")).unwrap();
         cfg.set("downloadAsCbz", &json!(true)).unwrap();
         cfg.set("globalUpdateInterval", &json!(24.0)).unwrap();
@@ -423,7 +423,8 @@ mod tests {
             Some("-Dsuwayomi.tachidesk.config.server.port=4599 -Xmx1g"),
             ["-Dsuwayomi.tachidesk.config.server.webUIInterface=electron".to_owned()],
         );
-        let cfg = ServerConfig::open(&temp("props"), props).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ServerConfig::open(dir.path(), props).unwrap();
         assert_eq!(cfg.get_json("port"), Some(json!(4599)));
         assert_eq!(cfg.get_json("webUIInterface"), Some(json!("electron")));
     }

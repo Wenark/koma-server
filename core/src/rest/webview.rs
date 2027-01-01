@@ -62,7 +62,7 @@ fn valid_origin(headers: &HeaderMap) -> bool {
         })
 }
 
-pub async fn webview(
+pub(crate) async fn webview(
     State(deps): State<Arc<RestDeps>>,
     resolved: Option<Extension<ResolvedUser>>,
     headers: HeaderMap,
@@ -85,16 +85,20 @@ pub async fn webview(
         };
         return Ok(upgrade.on_upgrade(move |mut socket| async move {
             if authorized {
-                let _ = interact(&mut socket, &deps).await;
+                if let Err(error) = interact(&mut socket, &deps).await {
+                    eprintln!("webview: interact failed: {error}");
+                }
             } else {
-                let _ = send(
-                    &mut socket,
-                    Message::Close(Some(CloseFrame {
-                        code: 1011,
-                        reason: "Unauthorized".into(),
-                    })),
-                )
-                .await;
+                drop(
+                    send(
+                        &mut socket,
+                        Message::Close(Some(CloseFrame {
+                            code: 1011,
+                            reason: "Unauthorized".into(),
+                        })),
+                    )
+                    .await,
+                );
             }
         }));
     }
@@ -253,7 +257,7 @@ async fn command(socket: &mut WebSocket) -> Option<Command> {
                     return Some(command);
                 }
             }
-            _ => {}
+            Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => {}
         }
     }
     None
@@ -283,7 +287,9 @@ async fn interact(socket: &mut WebSocket, deps: &RestDeps) -> Result<(), axum::E
                             () = session.closed() => send(socket, Message::Close(None)).await,
                             result = drive(socket, &session, events, url) => result,
                         };
-                        let _ = session.close().await;
+                        if let Err(error) = session.close().await {
+                            eprintln!("webview: close failed: {error}");
+                        }
                         return result;
                     }
                     Err(error) => send(socket, load_error(&url, &error)).await?,
@@ -364,8 +370,9 @@ async fn forward(
         } => {
             if pending.len() >= 8
                 && let Some(id) = pending.pop_front()
+                && let Err(error) = session.ack_frame(id).await
             {
-                let _ = session.ack_frame(id).await;
+                eprintln!("webview: ack frame failed: {error}");
             }
             pending.push_back(cdp_session_id);
             return Message::Binary(jpeg.into());

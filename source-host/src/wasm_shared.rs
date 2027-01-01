@@ -66,7 +66,7 @@ fn decode_filter_node(
         ));
     }
     let idx = usize::try_from(index)
-        .map_err(|_| SourceError::Other("filter index overflow".to_owned()))?;
+        .map_err(|error| SourceError::Other(format!("filter index overflow: {error}")))?;
     let node = nodes
         .get(idx)
         .ok_or_else(|| SourceError::Other(format!("filter index {index} out of bounds")))?;

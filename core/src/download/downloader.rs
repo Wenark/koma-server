@@ -81,11 +81,11 @@ struct WorkerExitGuard {
 
 impl Drop for WorkerExitGuard {
     fn drop(&mut self) {
-        let _ = self.worker_tx.send(WorkerMsg::Exited {
+        drop(self.worker_tx.send(WorkerMsg::Exited {
             source_id: self.source_id,
             worker_id: self.worker_id,
             cancelled: self.cancelled,
-        });
+        }));
     }
 }
 
@@ -119,14 +119,12 @@ async fn request_next_item(env: &WorkerEnv, source_id: i64) -> Option<DownloadQu
 
 async fn request_start_item(env: &WorkerEnv, source_id: i64, chapter_id: i32) -> Result<()> {
     let (tx, rx) = oneshot::channel();
-    env.worker_tx
-        .send(WorkerMsg::StartItem {
-            source_id,
-            chapter_id,
-            reply: tx,
-        })
-        .map_err(|_| Error::StopDownload)?;
-    rx.await.map_err(|_| Error::StopDownload)?
+    env.worker_tx.send(WorkerMsg::StartItem {
+        source_id,
+        chapter_id,
+        reply: tx,
+    })?;
+    rx.await?
 }
 
 async fn request_step(
@@ -141,19 +139,17 @@ async fn request_step(
         return Err(Error::StopDownload);
     }
     let (tx, rx) = oneshot::channel();
-    env.worker_tx
-        .send(WorkerMsg::Step {
-            source_id,
-            chapter_id,
-            progress,
-            immediate,
-            reply: tx,
-        })
-        .map_err(|_| Error::StopDownload)?;
+    env.worker_tx.send(WorkerMsg::Step {
+        source_id,
+        chapter_id,
+        progress,
+        immediate,
+        reply: tx,
+    })?;
     tokio::select! {
         biased;
         () = token.cancelled() => Err(Error::StopDownload),
-        res = rx => res.map_err(|_| Error::StopDownload)?,
+        res = rx => res?,
     }
 }
 
@@ -224,16 +220,17 @@ async fn execute_download_item(
             source.as_ref(),
         ) => res?,
     };
+    drop(source);
 
     if chapter.page_count <= 0 {
         return Err(Error::EmptyChapter);
     }
 
     let page_count = chapter.page_count;
-    let _ = env.worker_tx.send(WorkerMsg::SetPageCount {
+    env.worker_tx.send(WorkerMsg::SetPageCount {
         chapter_id,
         page_count,
-    });
+    })?;
 
     let page_ctx = PageContext {
         conn: &conn,
@@ -287,29 +284,47 @@ async fn run_loop(source_id: i64, env: &WorkerEnv, token: &CancellationToken) ->
             Ok(()) => request_finish(env, item.chapter_id).await,
             Err(Error::StopDownload) => {
                 if token.is_cancelled() {
-                    let _ = env.worker_tx.send(WorkerMsg::Stopped {
+                    drop(env.worker_tx.send(WorkerMsg::Stopped {
                         source_id,
                         chapter_id: item.chapter_id,
-                    });
+                    }));
                     return true;
                 }
             }
             Err(Error::PauseDownload) => {
-                let _ = env.worker_tx.send(WorkerMsg::Paused {
-                    chapter_id: item.chapter_id,
-                });
+                if env
+                    .worker_tx
+                    .send(WorkerMsg::Paused {
+                        chapter_id: item.chapter_id,
+                    })
+                    .is_err()
+                {
+                    return true;
+                }
             }
             Err(Error::EmptyChapter) => {
-                let _ = env.worker_tx.send(WorkerMsg::Empty {
-                    chapter_id: item.chapter_id,
-                    message: Error::EmptyChapter.to_string(),
-                });
+                if env
+                    .worker_tx
+                    .send(WorkerMsg::Empty {
+                        chapter_id: item.chapter_id,
+                        message: Error::EmptyChapter.to_string(),
+                    })
+                    .is_err()
+                {
+                    return true;
+                }
             }
             Err(error) => {
-                let _ = env.worker_tx.send(WorkerMsg::Failed {
-                    chapter_id: item.chapter_id,
-                    message: error.to_string(),
-                });
+                if env
+                    .worker_tx
+                    .send(WorkerMsg::Failed {
+                        chapter_id: item.chapter_id,
+                        message: error.to_string(),
+                    })
+                    .is_err()
+                {
+                    return true;
+                }
             }
         }
     }

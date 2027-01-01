@@ -91,14 +91,14 @@ impl BackupMutation {
     ) -> Result<RestoreBackupPayload> {
         let user_id = require_user_id(ctx)?;
         let conn = db_connection(ctx).await?;
-        let importer = Arc::clone(ctx.data::<Arc<BackupImporter>>()?);
         let upload_value = input.backup.value(ctx)?;
         let bytes = upload_value.content;
         let flags = flags_from_partial(input.flags.as_ref());
         let restore_id = Uuid::new_v4().to_string();
         let tracker_manager = ctx.data_opt::<Arc<Trackers>>().cloned();
         let config = ctx.data_opt::<Arc<ServerConfig>>().cloned();
-        let status = importer
+        let status = ctx
+            .data::<Arc<BackupImporter>>()?
             .start_restore_bytes(
                 conn,
                 RestoreOptions {

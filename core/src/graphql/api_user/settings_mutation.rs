@@ -134,7 +134,6 @@ async fn change_settings(
     } else {
         None
     };
-    let sources = ctx.data_opt::<Arc<SourceRegistry>>().cloned();
     let previous = if config.is_some() {
         Some(
             snapshot_user_settings(&conn, i64::from(user_id))
@@ -156,7 +155,7 @@ async fn change_settings(
     .map_err(Error::from)?;
     if let Some(config_arc) = &config {
         let cfg = Arc::clone(config_arc);
-        let src = sources.clone();
+        let src = ctx.data_opt::<Arc<SourceRegistry>>().cloned();
         let vals = values.cloned();
         let config_result = tokio::task::spawn_blocking(move || {
             settings::with_host_refresh(&cfg, src.as_deref(), || match &vals {

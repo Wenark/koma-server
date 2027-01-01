@@ -632,12 +632,12 @@ mod tests {
         let tracker = make_tracker();
         let scores = score_list_values();
         assert_eq!(scores.len(), 92);
-        assert_eq!(scores[0], "-");
-        assert_eq!(scores[1], "1.0");
-        assert_eq!(scores[10], "1.9");
-        assert_eq!(scores[46], "5.5");
-        assert_eq!(scores[90], "9.9");
-        assert_eq!(scores[91], "10.0");
+        assert_eq!(*scores.first().unwrap(), "-");
+        assert_eq!(*scores.get(1).unwrap(), "1.0");
+        assert_eq!(*scores.get(10).unwrap(), "1.9");
+        assert_eq!(*scores.get(46).unwrap(), "5.5");
+        assert_eq!(*scores.get(90).unwrap(), "9.9");
+        assert_eq!(*scores.get(91).unwrap(), "10.0");
         assert_eq!(tracker.score_list(1).expect("scores"), scores);
 
         assert_eq!(
@@ -851,7 +851,7 @@ mod tests {
         let results = parse_search(search_json, TRACKER_ID).expect("search");
         assert_eq!(results.len(), 2);
 
-        let first = &results[0];
+        let first = results.first().unwrap();
         assert_eq!(first.tracker_id, TRACKER_ID);
         assert_eq!(first.remote_id, 12345);
         assert_eq!(first.title.as_ref(), "Tom & Jerry");
@@ -866,7 +866,7 @@ mod tests {
         assert_eq!(first.publishing_type.as_ref(), "Manga");
         assert_eq!(first.start_date.as_ref(), "1999");
 
-        let second = &results[1];
+        let second = results.get(1).unwrap();
         assert_eq!(second.remote_id, 0);
         assert_eq!(second.title.as_ref(), "");
         assert_eq!(second.cover_url.as_ref(), "");

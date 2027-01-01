@@ -26,14 +26,17 @@ fn memo() -> serde_json::Map<String, Value> {
 fn manga_defaults_match_original() {
     let expected = expected();
     let manga = SManga::default();
-    assert_eq!(manga.status.to_string(), *expected["manga.default.status"]);
+    assert_eq!(
+        manga.status.to_string(),
+        **expected.get("manga.default.status").unwrap()
+    );
     assert_eq!(
         serde_json::to_value(manga.update_strategy).unwrap(),
-        json!(expected["manga.default.update_strategy"])
+        json!(*expected.get("manga.default.update_strategy").unwrap())
     );
     assert_eq!(
         manga.initialized.to_string(),
-        *expected["manga.default.initialized"]
+        **expected.get("manga.default.initialized").unwrap()
     );
     assert_eq!(json!(manga.memo), json!({}));
 }
@@ -44,11 +47,11 @@ fn chapter_defaults_match_original() {
     let chapter = SChapter::default();
     assert_eq!(
         serde_json::to_string(&chapter.chapter_number).unwrap(),
-        expected["chapter.default.chapter_number"]
+        *expected.get("chapter.default.chapter_number").unwrap()
     );
     assert_eq!(
         chapter.date_upload.to_string(),
-        *expected["chapter.default.date_upload"]
+        **expected.get("chapter.default.date_upload").unwrap()
     );
     let assigned = SChapter {
         chapter_number: 10.1,
@@ -56,7 +59,7 @@ fn chapter_defaults_match_original() {
     };
     assert_eq!(
         serde_json::to_string(&assigned.chapter_number).unwrap(),
-        expected["chapter.chapter_number"]
+        *expected.get("chapter.chapter_number").unwrap()
     );
     let assigned = SChapter {
         chapter_number: -1.0,
@@ -64,7 +67,7 @@ fn chapter_defaults_match_original() {
     };
     assert_eq!(
         serde_json::to_string(&assigned.chapter_number).unwrap(),
-        expected["chapter.negative_number"]
+        *expected.get("chapter.negative_number").unwrap()
     );
     let assigned = SChapter {
         date_upload: i64::MAX,
@@ -72,7 +75,7 @@ fn chapter_defaults_match_original() {
     };
     assert_eq!(
         assigned.date_upload.to_string(),
-        *expected["chapter.date_upload.max"]
+        **expected.get("chapter.date_upload.max").unwrap()
     );
 }
 
@@ -82,8 +85,11 @@ fn page_defaults_match_original() {
     let page = Page::default();
     assert_eq!(page.url, "");
     assert_eq!(json!(page.image_url), json!(null));
-    assert_eq!((-3_i32).to_string(), *expected["page.index"]);
-    assert_eq!(i32::MAX.to_string(), *expected["page.max.index"]);
+    assert_eq!((-3_i32).to_string(), **expected.get("page.index").unwrap());
+    assert_eq!(
+        i32::MAX.to_string(),
+        **expected.get("page.max.index").unwrap()
+    );
 }
 
 #[test]
@@ -93,19 +99,22 @@ fn mangas_page_matches_original() {
         mangas: vec![SManga::default()],
         has_next_page: true,
     };
-    assert_eq!(page.mangas.len().to_string(), *expected["mangasPage.size"]);
+    assert_eq!(
+        page.mangas.len().to_string(),
+        **expected.get("mangasPage.size").unwrap()
+    );
     assert_eq!(
         page.has_next_page.to_string(),
-        *expected["mangasPage.hasNextPage"]
+        **expected.get("mangasPage.hasNextPage").unwrap()
     );
     let empty = MangasPage::default();
     assert_eq!(
         empty.mangas.len().to_string(),
-        *expected["mangasPage.empty.size"]
+        **expected.get("mangasPage.empty.size").unwrap()
     );
     assert_eq!(
         empty.has_next_page.to_string(),
-        *expected["mangasPage.empty.hasNextPage"]
+        **expected.get("mangasPage.empty.hasNextPage").unwrap()
     );
 }
 
@@ -113,56 +122,71 @@ fn mangas_page_matches_original() {
 async fn stub_source_matches_original() {
     let expected = expected();
     let stub = StubSource::new(9_223_372_036_854_775_806);
-    assert_eq!(stub.info().name, *expected["stub.name"]);
-    assert_eq!(stub.info().lang, *expected["stub.lang"]);
+    assert_eq!(stub.info().name, **expected.get("stub.name").unwrap());
+    assert_eq!(stub.info().lang, **expected.get("stub.lang").unwrap());
     assert_eq!(
         stub.info().supports_latest.to_string(),
-        *expected["stub.supportsLatest"]
+        **expected.get("stub.supportsLatest").unwrap()
     );
-    assert_eq!(stub.info().display_name, *expected["stub.toString"]);
+    assert_eq!(
+        stub.info().display_name,
+        **expected.get("stub.toString").unwrap()
+    );
     assert_eq!(stub.info().base_url, None);
     assert_eq!(stub.info().home_url, None);
     assert!(!stub.info().is_configurable);
     assert_eq!(stub.filters().await.unwrap(), Vec::<Filter>::new());
     match stub.popular(1).await.unwrap_err() {
-        SourceError::Other(message) => assert_eq!(message, *expected["stub.error"]),
-        other => panic!("unexpected error: {other:?}"),
+        SourceError::Other(message) => assert_eq!(message, **expected.get("stub.error").unwrap()),
+        other @ (SourceError::Http { .. }
+        | SourceError::Io { .. }
+        | SourceError::Unsupported
+        | SourceError::NotFound) => panic!("unexpected error: {other:?}"),
     }
     match stub.page_list(&SChapter::default()).await.unwrap_err() {
-        SourceError::Other(message) => assert_eq!(message, *expected["stub.page.error"]),
-        other => panic!("unexpected error: {other:?}"),
+        SourceError::Other(message) => {
+            assert_eq!(message, **expected.get("stub.page.error").unwrap());
+        }
+        other @ (SourceError::Http { .. }
+        | SourceError::Io { .. }
+        | SourceError::Unsupported
+        | SourceError::NotFound) => panic!("unexpected error: {other:?}"),
     }
 }
 
 #[test]
 fn tri_state_and_update_strategy_match_original() {
     let expected = expected();
-    assert_eq!(
-        TriState::Ignore as u8,
-        expected["tristate.ignore"].parse::<u8>().unwrap()
-    );
-    assert_eq!(
-        TriState::Include as u8,
-        expected["tristate.include"].parse::<u8>().unwrap()
-    );
-    assert_eq!(
-        TriState::Exclude as u8,
-        expected["tristate.exclude"].parse::<u8>().unwrap()
-    );
+    for (key, state) in [
+        ("tristate.ignore", TriState::Ignore),
+        ("tristate.include", TriState::Include),
+        ("tristate.exclude", TriState::Exclude),
+    ] {
+        let code = expected.get(key).unwrap().parse().unwrap();
+        assert_eq!(TriState::from_code(code), Some(state));
+    }
+    assert_eq!(TriState::from_code(-1), None);
+    assert_eq!(TriState::from_code(3), None);
     assert_eq!(
         serde_json::to_value(UpdateStrategy::AlwaysUpdate).unwrap(),
-        json!(expected["update.always"])
+        json!(*expected.get("update.always").unwrap())
     );
     assert_eq!(
         serde_json::to_value(UpdateStrategy::OnlyFetchOnce).unwrap(),
-        json!(expected["update.once"])
+        json!(*expected.get("update.once").unwrap())
     );
     let selection = SortSelection {
         index: 3,
         ascending: false,
     };
-    assert_eq!(selection.index.to_string(), *expected["sort.index"]);
-    assert_eq!(selection.ascending.to_string(), *expected["sort.ascending"]);
+    assert_eq!(
+        selection.index.to_string(),
+        **expected.get("sort.index").unwrap()
+    );
+    assert_eq!(
+        selection.ascending.to_string(),
+        **expected.get("sort.ascending").unwrap()
+    );
 }
 
 #[test]
@@ -250,8 +274,8 @@ fn page_and_mangas_page_use_camel_case() {
         has_next_page: false,
     };
     let value = serde_json::to_value(&page).unwrap();
-    assert_eq!(value["hasNextPage"], json!(false));
-    assert!(value["mangas"].is_array());
+    assert_eq!(*value.get("hasNextPage").unwrap(), json!(false));
+    assert!(value.get("mangas").unwrap().is_array());
 }
 
 #[test]
@@ -502,8 +526,8 @@ fn source_info_and_results_serialize_to_protocol_shape() {
         related: None,
     };
     let value = serde_json::to_value(&update).unwrap();
-    assert!(value["manga"].is_object());
-    assert_eq!(value["chapters"].as_array().unwrap().len(), 1);
+    assert!(value.get("manga").unwrap().is_object());
+    assert_eq!(value.get("chapters").unwrap().as_array().unwrap().len(), 1);
 
     let fetched = Fetched {
         content_type: "image/jpeg".to_owned(),
@@ -626,20 +650,20 @@ async fn responses_arrive_out_of_order() {
     let mut session = FakeSession::new(connections.recv().await.unwrap());
     let first = session.request().await;
     let second = session.request().await;
-    assert_ne!(first["id"], second["id"]);
-    let (one_request, two_request) = if first["method"] == "one" {
+    assert_ne!(*first.get("id").unwrap(), *second.get("id").unwrap());
+    let (one_request, two_request) = if *first.get("method").unwrap() == "one" {
         (first, second)
     } else {
         (second, first)
     };
     session
-        .send(json!({"jsonrpc": "2.0", "id": two_request["id"], "result": {"which": "two"}}))
+        .send(json!({"jsonrpc": "2.0", "id": *two_request.get("id").unwrap(), "result": {"which": "two"}}))
         .await;
     session
-        .send(json!({"jsonrpc": "2.0", "id": one_request["id"], "result": {"which": "one"}}))
+        .send(json!({"jsonrpc": "2.0", "id": *one_request.get("id").unwrap(), "result": {"which": "one"}}))
         .await;
-    assert_eq!(one.await.unwrap().unwrap()["which"], "one");
-    assert_eq!(two.await.unwrap().unwrap()["which"], "two");
+    assert_eq!(*one.await.unwrap().unwrap().get("which").unwrap(), "one");
+    assert_eq!(*two.await.unwrap().unwrap().get("which").unwrap(), "two");
 }
 
 #[tokio::test]
@@ -662,7 +686,15 @@ async fn notifications_reach_subscribers() {
                      "params": {"level": "warn", "msg": "hi"}}))
         .await;
     session.complete(&request, json!({"ok": true})).await;
-    assert!(call.await.unwrap().unwrap()["ok"].as_bool().unwrap());
+    assert!(
+        call.await
+            .unwrap()
+            .unwrap()
+            .get("ok")
+            .unwrap()
+            .as_bool()
+            .unwrap()
+    );
     assert_eq!(
         notifications.recv().await.unwrap(),
         Notification::Progress {
@@ -743,7 +775,7 @@ async fn each_error_code_maps_to_source_error() {
         let mut session = FakeSession::new(connections.recv().await.unwrap());
         let request = session.request().await;
         session
-            .send(json!({"jsonrpc": "2.0", "id": request["id"],
+            .send(json!({"jsonrpc": "2.0", "id": *request.get("id").unwrap(),
                          "error": {"code": code, "message": message, "data": data}}))
             .await;
         assert_eq!(call.await.unwrap().unwrap_err(), expected);
@@ -764,13 +796,13 @@ async fn crash_restarts_host_and_replays_ext_load() {
     };
     let mut first = FakeSession::new(connections.recv().await.unwrap());
     let request = first.request().await;
-    assert_eq!(request["method"], "ext.load");
-    assert_eq!(request["params"]["jarPath"], "/ext/x.jar");
-    assert_eq!(request["params"]["className"], "pkg.S");
+    assert_eq!(*request.get("method").unwrap(), "ext.load");
+    assert_eq!(*request.pointer("/params/jarPath").unwrap(), "/ext/x.jar");
+    assert_eq!(*request.pointer("/params/className").unwrap(), "pkg.S");
     first.complete(&request, json!([info()])).await;
     let loaded = load.await.unwrap().unwrap();
     assert_eq!(loaded.len(), 1);
-    assert_eq!(loaded[0].id, 42);
+    assert_eq!(loaded.first().unwrap().id, 42);
 
     let call = {
         let client = client.clone();
@@ -781,23 +813,23 @@ async fn crash_restarts_host_and_replays_ext_load() {
         })
     };
     let request = first.request().await;
-    assert_eq!(request["method"], "source.popular");
+    assert_eq!(*request.get("method").unwrap(), "source.popular");
     drop(first);
 
     let mut second = FakeSession::new(connections.recv().await.unwrap());
     let replay = second.request().await;
-    assert_eq!(replay["method"], "ext.load");
-    assert_eq!(replay["params"]["jarPath"], "/ext/x.jar");
-    assert_eq!(replay["params"]["className"], "pkg.S");
+    assert_eq!(*replay.get("method").unwrap(), "ext.load");
+    assert_eq!(*replay.pointer("/params/jarPath").unwrap(), "/ext/x.jar");
+    assert_eq!(*replay.pointer("/params/className").unwrap(), "pkg.S");
     second.complete(&replay, json!([])).await;
     let retried = second.request().await;
-    assert_eq!(retried["method"], "source.popular");
-    assert_eq!(retried["params"]["sourceId"], 42);
+    assert_eq!(*retried.get("method").unwrap(), "source.popular");
+    assert_eq!(*retried.pointer("/params/sourceId").unwrap(), 42);
     second
         .complete(&retried, json!({"mangas": [], "hasNextPage": false}))
         .await;
     let result = call.await.unwrap().unwrap();
-    assert_eq!(result["hasNextPage"], false);
+    assert_eq!(*result.get("hasNextPage").unwrap(), false);
     assert_eq!(spawns.load(Ordering::SeqCst), 2);
 }
 
@@ -813,7 +845,7 @@ async fn jvm_source_loads_and_calls_host() {
     };
     let mut session = FakeSession::new(connections.recv().await.unwrap());
     let request = session.request().await;
-    assert_eq!(request["method"], "ext.load");
+    assert_eq!(*request.get("method").unwrap(), "ext.load");
     session.complete(&request, json!([info()])).await;
     let mut sources = load.await.unwrap().unwrap();
     let source = sources.remove(0);
@@ -824,9 +856,9 @@ async fn jvm_source_loads_and_calls_host() {
         tokio::spawn(async move { source.popular(2).await })
     };
     let request = session.request().await;
-    assert_eq!(request["method"], "source.popular");
-    assert_eq!(request["params"]["sourceId"], 42);
-    assert_eq!(request["params"]["page"], 2);
+    assert_eq!(*request.get("method").unwrap(), "source.popular");
+    assert_eq!(*request.pointer("/params/sourceId").unwrap(), 42);
+    assert_eq!(*request.pointer("/params/page").unwrap(), 2);
     session
         .complete(&request, json!({"mangas": [], "hasNextPage": true}))
         .await;
@@ -839,9 +871,17 @@ async fn jvm_source_loads_and_calls_host() {
         tokio::spawn(async move { source.urls(None, &[chapter]).await })
     };
     let request = session.request().await;
-    assert_eq!(request["method"], "source.urls");
-    assert!(request["params"].get("manga").is_none());
-    assert_eq!(request["params"]["chapters"].as_array().unwrap().len(), 1);
+    assert_eq!(*request.get("method").unwrap(), "source.urls");
+    assert!(request.get("params").unwrap().get("manga").is_none());
+    assert_eq!(
+        request
+            .pointer("/params/chapters")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     session
         .complete(&request, json!({"mangaUrl": null, "chapterUrls": [null]}))
         .await;
@@ -862,10 +902,19 @@ async fn fetch_image_forwards_progress() {
     };
     let mut session = FakeSession::new(connections.recv().await.unwrap());
     let request = session.request().await;
-    assert_eq!(request["method"], "source.fetchImage");
-    let dest = request["params"]["destPath"].as_str().unwrap().to_owned();
+    assert_eq!(*request.get("method").unwrap(), "source.fetchImage");
+    let dest = request
+        .pointer("/params/destPath")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
     std::fs::write(&dest, b"png").unwrap();
-    let token = request["params"]["progressToken"].as_u64().unwrap();
+    let token = request
+        .pointer("/params/progressToken")
+        .unwrap()
+        .as_u64()
+        .unwrap();
     session
         .send(json!({"jsonrpc": "2.0", "method": "progress",
                      "params": {"progressToken": token, "percent": 55}}))
@@ -908,6 +957,7 @@ async fn registry_keeps_or_null_and_or_stub_semantics() {
     assert_eq!(registry.len(), 1);
     assert!(registry.or_null(0).is_some());
     assert!(registry.or_null(9).is_none());
+    drop(registry);
 }
 
 #[tokio::test]
@@ -917,7 +967,13 @@ async fn cancelled_image_removes_scratch_file() {
     let call = tokio::spawn(async move { client.fetch_thumbnail(42, "image").await });
     let mut session = FakeSession::new(connections.recv().await.unwrap());
     let request = session.request().await;
-    let path = std::path::PathBuf::from(request["params"]["destPath"].as_str().unwrap());
+    let path = std::path::PathBuf::from(
+        request
+            .pointer("/params/destPath")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+    );
     std::fs::write(&path, b"partial").unwrap();
     call.abort();
     assert!(call.await.unwrap_err().is_cancelled());
@@ -952,9 +1008,9 @@ async fn cancelled_rpc_finishes_its_frame_before_next_request() {
     let mut lines = BufReader::new(input).lines();
     let tail = lines.next_line().await.unwrap().unwrap();
     let frame: Value = serde_json::from_str(&format!("{}{tail}", char::from(prefix[0]))).unwrap();
-    assert_eq!(frame["method"], "large");
+    assert_eq!(*frame.get("method").unwrap(), "large");
     let frame: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-    assert_eq!(frame["method"], "next");
+    assert_eq!(*frame.get("method").unwrap(), "next");
     let mut session = FakeSession { lines, output };
     session.complete(&frame, json!(true)).await;
     assert_eq!(next.await.unwrap().unwrap(), json!(true));
@@ -987,10 +1043,10 @@ async fn refresh_drains_active_calls_and_replays_before_queued_calls() {
     assert_eq!(active.await.unwrap().unwrap(), json!(1));
     let mut second = FakeSession::new(connections.recv().await.unwrap());
     let replay = second.request().await;
-    assert_eq!(replay["method"], "ext.load");
+    assert_eq!(*replay.get("method").unwrap(), "ext.load");
     second.complete(&replay, json!([])).await;
     let next = second.request().await;
-    assert_eq!(next["method"], "queued");
+    assert_eq!(*next.get("method").unwrap(), "queued");
     second.complete(&next, json!(2)).await;
     assert_eq!(queued.await.unwrap().unwrap(), json!(2));
     assert_eq!(spawns.load(Ordering::SeqCst), 2);
@@ -1083,7 +1139,7 @@ async fn idle_timeout_drops_connection_and_respawns_with_replay() {
     };
     let mut first = FakeSession::new(connections.recv().await.unwrap());
     let req = first.request().await;
-    assert_eq!(req["method"], "ext.load");
+    assert_eq!(*req.get("method").unwrap(), "ext.load");
     first.complete(&req, json!([info()])).await;
     assert_eq!(load.await.unwrap().unwrap().len(), 1);
     assert_eq!(spawns.load(Ordering::SeqCst), 1);
@@ -1108,16 +1164,19 @@ async fn idle_timeout_drops_connection_and_respawns_with_replay() {
     };
     let mut second = FakeSession::new(connections.recv().await.unwrap());
     let replay = second.request().await;
-    assert_eq!(replay["method"], "ext.load");
-    assert_eq!(replay["params"]["jarPath"], "/ext/idle.jar");
-    assert_eq!(replay["params"]["className"], "pkg.Idle");
+    assert_eq!(*replay.get("method").unwrap(), "ext.load");
+    assert_eq!(*replay.pointer("/params/jarPath").unwrap(), "/ext/idle.jar");
+    assert_eq!(*replay.pointer("/params/className").unwrap(), "pkg.Idle");
     second.complete(&replay, json!([])).await;
     let next = second.request().await;
-    assert_eq!(next["method"], "source.popular");
+    assert_eq!(*next.get("method").unwrap(), "source.popular");
     second
         .complete(&next, json!({"mangas": [], "hasNextPage": false}))
         .await;
-    assert_eq!(call.await.unwrap().unwrap()["hasNextPage"], false);
+    assert_eq!(
+        *call.await.unwrap().unwrap().get("hasNextPage").unwrap(),
+        false
+    );
     assert_eq!(spawns.load(Ordering::SeqCst), 2);
 }
 
@@ -1143,16 +1202,19 @@ async fn remember_registers_extension_without_spawning() {
     };
     let mut session = FakeSession::new(connections.recv().await.unwrap());
     let replay = session.request().await;
-    assert_eq!(replay["method"], "ext.load");
-    assert_eq!(replay["params"]["jarPath"], "/ext/boot.jar");
-    assert_eq!(replay["params"]["className"], "pkg.Boot");
+    assert_eq!(*replay.get("method").unwrap(), "ext.load");
+    assert_eq!(*replay.pointer("/params/jarPath").unwrap(), "/ext/boot.jar");
+    assert_eq!(*replay.pointer("/params/className").unwrap(), "pkg.Boot");
     session.complete(&replay, json!([])).await;
     let next = session.request().await;
-    assert_eq!(next["method"], "source.popular");
+    assert_eq!(*next.get("method").unwrap(), "source.popular");
     session
         .complete(&next, json!({"mangas": [], "hasNextPage": true}))
         .await;
-    assert_eq!(call.await.unwrap().unwrap()["hasNextPage"], true);
+    assert_eq!(
+        *call.await.unwrap().unwrap().get("hasNextPage").unwrap(),
+        true
+    );
     assert_eq!(spawns.load(Ordering::SeqCst), 1);
 }
 
@@ -1182,11 +1244,17 @@ async fn remember_waits_for_replay_before_sending_call() {
     };
     let mut session = FakeSession::new(connections.recv().await.unwrap());
     let first_replay = session.request().await;
-    assert_eq!(first_replay["method"], "ext.load");
-    assert_eq!(first_replay["params"]["jarPath"], "/ext/a.jar");
+    assert_eq!(*first_replay.get("method").unwrap(), "ext.load");
+    assert_eq!(
+        *first_replay.pointer("/params/jarPath").unwrap(),
+        "/ext/a.jar"
+    );
     let second_replay = session.request().await;
-    assert_eq!(second_replay["method"], "ext.load");
-    assert_eq!(second_replay["params"]["jarPath"], "/ext/b.jar");
+    assert_eq!(*second_replay.get("method").unwrap(), "ext.load");
+    assert_eq!(
+        *second_replay.pointer("/params/jarPath").unwrap(),
+        "/ext/b.jar"
+    );
 
     assert!(
         tokio::time::timeout(Duration::from_millis(50), session.lines.next_line())
@@ -1195,8 +1263,10 @@ async fn remember_waits_for_replay_before_sending_call() {
     );
 
     session
-        .send(json!({"jsonrpc": "2.0", "id": first_replay["id"],
-                     "error": {"code": -32000, "message": "boom", "data": {}}}))
+        .send(
+            json!({"jsonrpc": "2.0", "id": *first_replay.get("id").unwrap(),
+                     "error": {"code": -32000, "message": "boom", "data": {}}}),
+        )
         .await;
     assert!(
         tokio::time::timeout(Duration::from_millis(50), session.lines.next_line())
@@ -1206,11 +1276,14 @@ async fn remember_waits_for_replay_before_sending_call() {
 
     session.complete(&second_replay, json!([])).await;
     let next = session.request().await;
-    assert_eq!(next["method"], "source.popular");
+    assert_eq!(*next.get("method").unwrap(), "source.popular");
     session
         .complete(&next, json!({"mangas": [], "hasNextPage": true}))
         .await;
-    assert_eq!(call.await.unwrap().unwrap()["hasNextPage"], true);
+    assert_eq!(
+        *call.await.unwrap().unwrap().get("hasNextPage").unwrap(),
+        true
+    );
     assert_eq!(spawns.load(Ordering::SeqCst), 1);
 }
 
@@ -1232,7 +1305,7 @@ async fn idle_timeout_respawn_waits_for_replay_before_sending_call() {
     };
     let mut first = FakeSession::new(connections.recv().await.unwrap());
     let req = first.request().await;
-    assert_eq!(req["method"], "ext.load");
+    assert_eq!(*req.get("method").unwrap(), "ext.load");
     first.complete(&req, json!([info()])).await;
     assert_eq!(load.await.unwrap().unwrap().len(), 1);
 
@@ -1251,7 +1324,7 @@ async fn idle_timeout_respawn_waits_for_replay_before_sending_call() {
     };
     let mut second = FakeSession::new(connections.recv().await.unwrap());
     let replay = second.request().await;
-    assert_eq!(replay["method"], "ext.load");
+    assert_eq!(*replay.get("method").unwrap(), "ext.load");
     assert!(
         tokio::time::timeout(Duration::from_millis(50), second.lines.next_line())
             .await
@@ -1260,10 +1333,13 @@ async fn idle_timeout_respawn_waits_for_replay_before_sending_call() {
 
     second.complete(&replay, json!([])).await;
     let next = second.request().await;
-    assert_eq!(next["method"], "source.popular");
+    assert_eq!(*next.get("method").unwrap(), "source.popular");
     second
         .complete(&next, json!({"mangas": [], "hasNextPage": false}))
         .await;
-    assert_eq!(call.await.unwrap().unwrap()["hasNextPage"], false);
+    assert_eq!(
+        *call.await.unwrap().unwrap().get("hasNextPage").unwrap(),
+        false
+    );
     assert_eq!(spawns.load(Ordering::SeqCst), 2);
 }

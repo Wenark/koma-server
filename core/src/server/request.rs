@@ -9,7 +9,7 @@ use percent_encoding::percent_decode_str;
 use crate::config::ServerConfig;
 
 #[must_use]
-pub fn config_string(config: &ServerConfig, key: &str) -> String {
+pub(crate) fn config_string(config: &ServerConfig, key: &str) -> String {
     config.string_value(key).unwrap_or_default()
 }
 
@@ -24,7 +24,7 @@ pub(crate) fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
 }
 
 #[must_use]
-pub fn cookie_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn cookie_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let raw = header_str(headers, &COOKIE)?;
     raw.split(';').find_map(|part| {
         let (key, value) = part.trim().split_once('=')?;
@@ -46,14 +46,14 @@ pub fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
 }
 
 #[must_use]
-pub fn form_decode(input: &str) -> String {
+pub(crate) fn form_decode(input: &str) -> String {
     percent_decode_str(&input.replace('+', " "))
         .decode_utf8_lossy()
         .into_owned()
 }
 
 #[must_use]
-pub fn form_pairs(raw: &str) -> Vec<(String, String)> {
+pub(crate) fn form_pairs(raw: &str) -> Vec<(String, String)> {
     raw.split('&')
         .filter(|pair| !pair.is_empty())
         .map(|pair| {
@@ -64,7 +64,7 @@ pub fn form_pairs(raw: &str) -> Vec<(String, String)> {
 }
 
 #[must_use]
-pub fn form_value(pairs: &[(String, String)], key: &str) -> Option<String> {
+pub(crate) fn form_value(pairs: &[(String, String)], key: &str) -> Option<String> {
     pairs
         .iter()
         .find(|(name, _)| name.as_str() == key)
@@ -72,7 +72,7 @@ pub fn form_value(pairs: &[(String, String)], key: &str) -> Option<String> {
 }
 
 #[must_use]
-pub fn query_value(query: Option<&str>, key: &str) -> Option<String> {
+pub(crate) fn query_value(query: Option<&str>, key: &str) -> Option<String> {
     form_value(&form_pairs(query.unwrap_or_default()), key)
 }
 
@@ -86,7 +86,7 @@ pub fn url_encode(input: &str) -> String {
             }
             b' ' => out.push('+'),
             _ => {
-                let _ = write!(out, "%{byte:02X}");
+                assert!(write!(out, "%{byte:02X}").is_ok());
             }
         }
     }

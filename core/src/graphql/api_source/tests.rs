@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use std::sync::{Arc, Mutex};
 
 use crate::db::Database;
@@ -253,8 +254,10 @@ async fn exec(
     user: UserType,
     query: &str,
 ) -> serde_json::Value {
-    let gql_ctx = GraphQLContext::new(Arc::clone(db), user.clone());
-    let req = attach_request_data(Request::new(query), gql_ctx);
+    let req = attach_request_data(
+        Request::new(query),
+        GraphQLContext::new(Arc::clone(db), user.clone()),
+    );
     let req = attach_all_loaders(req, db, &user, Some(Arc::clone(reg)), None);
     let resp = schema.execute(req).await;
     serde_json::to_value(resp).unwrap()
@@ -273,9 +276,9 @@ async fn source_and_sources_queries() {
         r#"{ source(id: "100") { id name lang supportsLatest } }"#,
     )
     .await;
-    assert_eq!(res["data"]["source"]["id"], "100");
-    assert_eq!(res["data"]["source"]["name"], "Alpha Source");
-    assert_eq!(res["data"]["source"]["supportsLatest"], true);
+    res.assert_at("/data/source/id", "100");
+    res.assert_at("/data/source/name", "Alpha Source");
+    res.assert_at("/data/source/supportsLatest", true);
 
     let err = exec(
         &schema,
@@ -286,7 +289,7 @@ async fn source_and_sources_queries() {
     )
     .await;
     assert!(
-        err["errors"][0]["message"]
+        err.at("/errors/0/message")
             .as_str()
             .unwrap()
             .contains("Source not found")
@@ -300,7 +303,7 @@ async fn source_and_sources_queries() {
         r#"{ source(id: "100") { id } }"#,
     )
     .await;
-    assert_eq!(unauth["errors"][0]["message"], "Unauthorized");
+    unauth.assert_at("/errors/0/message", "Unauthorized");
 
     let list = exec(
         &schema,
@@ -310,9 +313,9 @@ async fn source_and_sources_queries() {
         r#"{ sources(condition: { lang: "en" }, first: 1) { totalCount nodes { id name } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }"#,
     )
     .await;
-    assert_eq!(list["data"]["sources"]["totalCount"], 1);
-    assert_eq!(list["data"]["sources"]["nodes"][0]["id"], "100");
-    assert_eq!(list["data"]["sources"]["pageInfo"]["hasNextPage"], false);
+    list.assert_at("/data/sources/totalCount", 1);
+    list.assert_at("/data/sources/nodes/0/id", "100");
+    list.assert_at("/data/sources/pageInfo/hasNextPage", false);
 }
 
 #[tokio::test]
@@ -328,8 +331,8 @@ async fn extension_and_extensions_queries() {
         r#"{ extension(pkgName: "eu.test.alpha") { pkgName name isInstalled hasUpdate } }"#,
     )
     .await;
-    assert_eq!(res["data"]["extension"]["pkgName"], "eu.test.alpha");
-    assert_eq!(res["data"]["extension"]["isInstalled"], true);
+    res.assert_at("/data/extension/pkgName", "eu.test.alpha");
+    res.assert_at("/data/extension/isInstalled", true);
 
     let err = exec(
         &schema,
@@ -340,7 +343,7 @@ async fn extension_and_extensions_queries() {
     )
     .await;
     assert!(
-        err["errors"][0]["message"]
+        err.at("/errors/0/message")
             .as_str()
             .unwrap()
             .contains("Extension not found")
@@ -354,11 +357,8 @@ async fn extension_and_extensions_queries() {
         r#"{ extensions(filter: { lang: { equalTo: "ja" } }) { totalCount nodes { pkgName name } } }"#,
     )
     .await;
-    assert_eq!(list["data"]["extensions"]["totalCount"], 1);
-    assert_eq!(
-        list["data"]["extensions"]["nodes"][0]["pkgName"],
-        "eu.test.beta"
-    );
+    list.assert_at("/data/extensions/totalCount", 1);
+    list.assert_at("/data/extensions/nodes/0/pkgName", "eu.test.beta");
 }
 
 #[tokio::test]
@@ -374,7 +374,7 @@ async fn extension_store_and_stores_queries() {
         r#"{ extensionStore(indexUrl: "https://alpha.test/index.json") { name badgeLabel } }"#,
     )
     .await;
-    assert_eq!(res["data"]["extensionStore"]["name"], "Alpha Store");
+    res.assert_at("/data/extensionStore/name", "Alpha Store");
 
     let err = exec(
         &schema,
@@ -385,7 +385,7 @@ async fn extension_store_and_stores_queries() {
     )
     .await;
     assert!(
-        err["errors"][0]["message"]
+        err.at("/errors/0/message")
             .as_str()
             .unwrap()
             .contains("ExtensionStore not found")
@@ -399,11 +399,8 @@ async fn extension_store_and_stores_queries() {
         r"{ extensionStores(order: [{ by: NAME, byType: DESC }]) { totalCount nodes { name indexUrl } } }",
     )
     .await;
-    assert_eq!(list["data"]["extensionStores"]["totalCount"], 2);
-    assert_eq!(
-        list["data"]["extensionStores"]["nodes"][0]["name"],
-        "Beta Store"
-    );
+    list.assert_at("/data/extensionStores/totalCount", 2);
+    list.assert_at("/data/extensionStores/nodes/0/name", "Beta Store");
 }
 
 #[tokio::test]
@@ -419,8 +416,8 @@ async fn source_meta_mutations() {
         r#"mutation { setSourceMeta(input: { clientMutationId: "c1", meta: { sourceId: "100", key: "k1", value: "v1" } }) { clientMutationId meta { key value sourceId } } }"#,
     )
     .await;
-    assert_eq!(set_res["data"]["setSourceMeta"]["clientMutationId"], "c1");
-    assert_eq!(set_res["data"]["setSourceMeta"]["meta"]["value"], "v1");
+    set_res.assert_at("/data/setSourceMeta/clientMutationId", "c1");
+    set_res.assert_at("/data/setSourceMeta/meta/value", "v1");
 
     let del_res = exec(
         &schema,
@@ -430,8 +427,8 @@ async fn source_meta_mutations() {
         r#"mutation { deleteSourceMeta(input: { clientMutationId: "c2", sourceId: "100", key: "k1" }) { clientMutationId meta { key value } source { id } } }"#,
     )
     .await;
-    assert_eq!(del_res["data"]["deleteSourceMeta"]["meta"]["key"], "k1");
-    assert_eq!(del_res["data"]["deleteSourceMeta"]["source"]["id"], "100");
+    del_res.assert_at("/data/deleteSourceMeta/meta/key", "k1");
+    del_res.assert_at("/data/deleteSourceMeta/source/id", "100");
 
     let set_many = exec(
         &schema,
@@ -442,7 +439,8 @@ async fn source_meta_mutations() {
     )
     .await;
     assert_eq!(
-        set_many["data"]["setSourceMetas"]["metas"]
+        set_many
+            .at("/data/setSourceMetas/metas")
             .as_array()
             .unwrap()
             .len(),
@@ -457,9 +455,9 @@ async fn source_meta_mutations() {
         r#"mutation { deleteSourceMetas(input: { items: [{ sourceIds: ["100"] }] }) { metas { key } } }"#,
     )
     .await;
-    assert_eq!(
-        del_err["errors"][0]["message"],
-        "Either 'keys' or 'prefixes' must be provided for each item"
+    del_err.assert_at(
+        "/errors/0/message",
+        "Either 'keys' or 'prefixes' must be provided for each item",
     );
 
     let del_many = exec(
@@ -471,7 +469,8 @@ async fn source_meta_mutations() {
     )
     .await;
     assert_eq!(
-        del_many["data"]["deleteSourceMetas"]["metas"]
+        del_many
+            .at("/data/deleteSourceMetas/metas")
             .as_array()
             .unwrap()
             .len(),
@@ -492,11 +491,8 @@ async fn fetch_source_manga_and_update_preference_mutations() {
         r#"mutation { fetchSourceManga(input: { clientMutationId: "f1", source: "100", type: POPULAR, page: 1 }) { clientMutationId hasNextPage mangas { title url } } }"#,
     )
     .await;
-    assert_eq!(pop["data"]["fetchSourceManga"]["hasNextPage"], true);
-    assert_eq!(
-        pop["data"]["fetchSourceManga"]["mangas"][0]["title"],
-        "Popular One"
-    );
+    pop.assert_at("/data/fetchSourceManga/hasNextPage", true);
+    pop.assert_at("/data/fetchSourceManga/mangas/0/title", "Popular One");
 
     let search = exec(
         &schema,
@@ -506,10 +502,7 @@ async fn fetch_source_manga_and_update_preference_mutations() {
         r#"mutation { fetchSourceManga(input: { source: "100", type: SEARCH, page: 1, query: "naruto", filters: [{ position: 0, textState: "action" }] }) { mangas { title } } }"#,
     )
     .await;
-    assert_eq!(
-        search["data"]["fetchSourceManga"]["mangas"][0]["title"],
-        "Search: naruto"
-    );
+    search.assert_at("/data/fetchSourceManga/mangas/0/title", "Search: naruto");
 
     let latest_err = exec(
         &schema,
@@ -519,10 +512,7 @@ async fn fetch_source_manga_and_update_preference_mutations() {
         r#"mutation { fetchSourceManga(input: { source: "200", type: LATEST, page: 1 }) { mangas { title } } }"#,
     )
     .await;
-    assert_eq!(
-        latest_err["errors"][0]["message"],
-        "Source does not support latest"
-    );
+    latest_err.assert_at("/errors/0/message", "Source does not support latest");
 
     let pref_ok = exec(
         &schema,
@@ -532,9 +522,9 @@ async fn fetch_source_manga_and_update_preference_mutations() {
         r#"mutation { updateSourcePreference(input: { clientMutationId: "p1", source: "100", change: { position: 0, switchState: true } }) { clientMutationId source { id } preferences { ... on SwitchPreference { key currentValue } } } }"#,
     )
     .await;
-    assert_eq!(
-        pref_ok["data"]["updateSourcePreference"]["preferences"][0]["currentValue"],
-        true
+    pref_ok.assert_at(
+        "/data/updateSourcePreference/preferences/0/currentValue",
+        true,
     );
 
     let pref_wrong = exec(
@@ -545,9 +535,9 @@ async fn fetch_source_manga_and_update_preference_mutations() {
         r#"mutation { updateSourcePreference(input: { source: "100", change: { position: 0, editTextState: "x" } }) { source { id } } }"#,
     )
     .await;
-    assert_eq!(
-        pref_wrong["errors"][0]["message"],
-        "Expected change to SwitchPreferenceCompat"
+    pref_wrong.assert_at(
+        "/errors/0/message",
+        "Expected change to SwitchPreferenceCompat",
     );
 
     let pref_forbidden = exec(
@@ -558,7 +548,7 @@ async fn fetch_source_manga_and_update_preference_mutations() {
         r#"mutation { updateSourcePreference(input: { source: "100", change: { position: 0, switchState: false } }) { source { id } } }"#,
     )
     .await;
-    assert_eq!(pref_forbidden["errors"][0]["message"], "Forbidden");
+    pref_forbidden.assert_at("/errors/0/message", "Forbidden");
 }
 
 #[tokio::test]
@@ -574,9 +564,9 @@ async fn extension_and_store_mutations() {
         r#"mutation { updateExtension(input: { clientMutationId: "u1", id: "eu.test.beta", patch: { install: true } }) { clientMutationId extension { pkgName isInstalled } } }"#,
     )
     .await;
-    assert_eq!(
-        upd_install["errors"][0]["message"],
-        "Extension installation requires the extension host"
+    upd_install.assert_at(
+        "/errors/0/message",
+        "Extension installation requires the extension host",
     );
 
     let upd_plain = exec(
@@ -587,14 +577,8 @@ async fn extension_and_store_mutations() {
         r#"mutation { updateExtension(input: { clientMutationId: "u2", id: "eu.test.alpha", patch: {} }) { clientMutationId extension { pkgName isInstalled } } }"#,
     )
     .await;
-    assert_eq!(
-        upd_plain["data"]["updateExtension"]["clientMutationId"],
-        "u2"
-    );
-    assert_eq!(
-        upd_plain["data"]["updateExtension"]["extension"]["pkgName"],
-        "eu.test.alpha"
-    );
+    upd_plain.assert_at("/data/updateExtension/clientMutationId", "u2");
+    upd_plain.assert_at("/data/updateExtension/extension/pkgName", "eu.test.alpha");
 
     let upd_noop = exec(
         &schema,
@@ -604,10 +588,7 @@ async fn extension_and_store_mutations() {
         r#"mutation { updateExtensions(input: { ids: ["eu.test.beta"], patch: { update: true, install: false } }) { extensions { pkgName isInstalled } } }"#,
     )
     .await;
-    assert_eq!(
-        upd_noop["data"]["updateExtensions"]["extensions"][0]["isInstalled"],
-        false
-    );
+    upd_noop.assert_at("/data/updateExtensions/extensions/0/isInstalled", false);
 
     let upd_forbidden = exec(
         &schema,
@@ -617,7 +598,7 @@ async fn extension_and_store_mutations() {
         r#"mutation { updateExtension(input: { id: "eu.test.beta", patch: { install: true } }) { extension { pkgName } } }"#,
     )
     .await;
-    assert_eq!(upd_forbidden["errors"][0]["message"], "Forbidden");
+    upd_forbidden.assert_at("/errors/0/message", "Forbidden");
 
     let upd_many = exec(
         &schema,
@@ -627,9 +608,9 @@ async fn extension_and_store_mutations() {
         r#"mutation { updateExtensions(input: { ids: ["eu.test.alpha", "eu.test.beta"], patch: { uninstall: true } }) { extensions { pkgName isInstalled } } }"#,
     )
     .await;
-    assert_eq!(
-        upd_many["errors"][0]["message"],
-        "Extension uninstallation requires the extension host"
+    upd_many.assert_at(
+        "/errors/0/message",
+        "Extension uninstallation requires the extension host",
     );
 }
 
@@ -646,9 +627,9 @@ async fn extension_store_mutations() {
         r#"mutation { removeExtensionStore(input: { clientMutationId: "r1", indexUrl: "https://beta.test/index.json" }) { clientMutationId extensionStore { name } } }"#,
     )
     .await;
-    assert_eq!(
-        rm_store["data"]["removeExtensionStore"]["extensionStore"]["name"],
-        "Beta Store"
+    rm_store.assert_at(
+        "/data/removeExtensionStore/extensionStore/name",
+        "Beta Store",
     );
 
     let rm_missing = exec(
@@ -659,7 +640,11 @@ async fn extension_store_mutations() {
         r#"mutation { removeExtensionStore(input: { indexUrl: "https://none.test" }) { extensionStore { name } } }"#,
     )
     .await;
-    assert!(rm_missing["data"]["removeExtensionStore"]["extensionStore"].is_null());
+    assert!(
+        rm_missing
+            .at("/data/removeExtensionStore/extensionStore")
+            .is_null()
+    );
 
     let add_forbidden = exec(
         &schema,
@@ -669,7 +654,7 @@ async fn extension_store_mutations() {
         r#"mutation { addExtensionStore(input: { indexUrl: "https://alpha.test/index.json" }) { extensionStore { name } } }"#,
     )
     .await;
-    assert_eq!(add_forbidden["errors"][0]["message"], "Forbidden");
+    add_forbidden.assert_at("/errors/0/message", "Forbidden");
 
     let fetch_ext_unauth = exec(
         &schema,
@@ -679,7 +664,7 @@ async fn extension_store_mutations() {
         r"mutation { fetchExtensions(input: {}) { extensions { pkgName } } }",
     )
     .await;
-    assert_eq!(fetch_ext_unauth["errors"][0]["message"], "Unauthorized");
+    fetch_ext_unauth.assert_at("/errors/0/message", "Unauthorized");
 
     let mut req = Request::new(
         "mutation($file: Upload!) { installExternalExtension(input: { extensionFile: $file }) { extension { pkgName } } }",
@@ -695,11 +680,15 @@ async fn extension_store_mutations() {
             content: axum::body::Bytes::from_static(b"fake"),
         },
     );
-    let gql_ctx = GraphQLContext::new(Arc::clone(&db), admin_user());
-    let resp = schema.execute(attach_request_data(req, gql_ctx)).await;
+    let resp = schema
+        .execute(attach_request_data(
+            req,
+            GraphQLContext::new(Arc::clone(&db), admin_user()),
+        ))
+        .await;
     let val = serde_json::to_value(resp).unwrap();
     assert!(
-        val["errors"][0]["message"]
+        val.at("/errors/0/message")
             .as_str()
             .unwrap()
             .contains("extension host")
@@ -724,11 +713,12 @@ async fn fetch_source_manga_filter_changes() {
         ] }) { mangas { title } } }"#,
     )
     .await;
-    assert!(ok["errors"].is_null());
-    assert_eq!(
-        ok["data"]["fetchSourceManga"]["mangas"][0]["title"],
-        "Search: q"
+    assert!(
+        ok.get("errors")
+            .unwrap_or(&serde_json::Value::Null)
+            .is_null()
     );
+    ok.assert_at("/data/fetchSourceManga/mangas/0/title", "Search: q");
 
     let cases = [
         (
@@ -758,7 +748,7 @@ async fn fetch_source_manga_filter_changes() {
             r#"mutation {{ fetchSourceManga(input: {{ source: "100", type: SEARCH, page: 1, filters: [{change}] }}) {{ mangas {{ title }} }} }}"#
         );
         let err = exec(&schema, &db, &reg, admin_user(), &query).await;
-        assert_eq!(err["errors"][0]["message"], expected, "change {change}");
+        assert_eq!(*err.at("/errors/0/message"), expected, "change {change}");
     }
 
     let missing_source = exec(
@@ -769,10 +759,7 @@ async fn fetch_source_manga_filter_changes() {
         r#"mutation { fetchSourceManga(input: { source: "999", type: POPULAR, page: 1 }) { mangas { title } } }"#,
     )
     .await;
-    assert_eq!(
-        missing_source["errors"][0]["message"],
-        "Source not found: 999"
-    );
+    missing_source.assert_at("/errors/0/message", "Source not found: 999");
 }
 
 #[tokio::test]
@@ -788,15 +775,12 @@ async fn sources_pagination_excludes_uninstalled_extensions_and_checks_preferenc
         r"{ sources(first: 1) { totalCount nodes { id } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }",
     )
     .await;
-    assert_eq!(first["data"]["sources"]["totalCount"], 2);
-    assert_eq!(first["data"]["sources"]["nodes"][0]["id"], "0");
-    assert_eq!(first["data"]["sources"]["pageInfo"]["hasNextPage"], true);
-    assert_eq!(
-        first["data"]["sources"]["pageInfo"]["hasPreviousPage"],
-        false
-    );
-    assert_eq!(first["data"]["sources"]["pageInfo"]["startCursor"], "0");
-    assert_eq!(first["data"]["sources"]["pageInfo"]["endCursor"], "0");
+    first.assert_at("/data/sources/totalCount", 2);
+    first.assert_at("/data/sources/nodes/0/id", "0");
+    first.assert_at("/data/sources/pageInfo/hasNextPage", true);
+    first.assert_at("/data/sources/pageInfo/hasPreviousPage", false);
+    first.assert_at("/data/sources/pageInfo/startCursor", "0");
+    first.assert_at("/data/sources/pageInfo/endCursor", "0");
 
     let after = exec(
         &schema,
@@ -806,12 +790,9 @@ async fn sources_pagination_excludes_uninstalled_extensions_and_checks_preferenc
         r#"{ sources(first: 1, after: "0") { nodes { id } pageInfo { hasNextPage hasPreviousPage } } }"#,
     )
     .await;
-    assert_eq!(after["data"]["sources"]["nodes"][0]["id"], "100");
-    assert_eq!(after["data"]["sources"]["pageInfo"]["hasNextPage"], false);
-    assert_eq!(
-        after["data"]["sources"]["pageInfo"]["hasPreviousPage"],
-        true
-    );
+    after.assert_at("/data/sources/nodes/0/id", "100");
+    after.assert_at("/data/sources/pageInfo/hasNextPage", false);
+    after.assert_at("/data/sources/pageInfo/hasPreviousPage", true);
 
     let last = exec(
         &schema,
@@ -821,7 +802,7 @@ async fn sources_pagination_excludes_uninstalled_extensions_and_checks_preferenc
         r"{ sources(last: 1) { nodes { id } } }",
     )
     .await;
-    assert_eq!(last["data"]["sources"]["nodes"][0]["id"], "100");
+    last.assert_at("/data/sources/nodes/0/id", "100");
 
     let out_of_range = exec(
         &schema,
@@ -831,10 +812,7 @@ async fn sources_pagination_excludes_uninstalled_extensions_and_checks_preferenc
         r#"mutation { updateSourcePreference(input: { source: "100", change: { position: 5, switchState: true } }) { source { id } } }"#,
     )
     .await;
-    assert_eq!(
-        out_of_range["errors"][0]["message"],
-        "Index 5 out of bounds for length 1"
-    );
+    out_of_range.assert_at("/errors/0/message", "Index 5 out of bounds for length 1");
 }
 
 #[tokio::test]
@@ -850,14 +828,11 @@ async fn extension_name_cursor_matches_original() {
         r"{ extensions(order: [{ by: NAME }]) { edges { cursor node { pkgName } } } }",
     )
     .await;
-    assert_eq!(
-        res["data"]["extensions"]["edges"][0]["cursor"],
-        "eu.test.alpha\\-Alpha Ext"
+    res.assert_at(
+        "/data/extensions/edges/0/cursor",
+        "eu.test.alpha\\-Alpha Ext",
     );
-    assert_eq!(
-        res["data"]["extensions"]["edges"][0]["node"]["pkgName"],
-        "eu.test.alpha"
-    );
+    res.assert_at("/data/extensions/edges/0/node/pkgName", "eu.test.alpha");
 
     let after = exec(
         &schema,
@@ -867,10 +842,7 @@ async fn extension_name_cursor_matches_original() {
         r#"{ extensions(order: [{ by: NAME }], after: "eu.test.alpha\\-Alpha Ext") { nodes { pkgName } } }"#,
     )
     .await;
-    assert_eq!(
-        after["data"]["extensions"]["nodes"][0]["pkgName"],
-        "eu.test.beta"
-    );
+    after.assert_at("/data/extensions/nodes/0/pkgName", "eu.test.beta");
 }
 
 #[tokio::test]
@@ -884,8 +856,9 @@ async fn installs_and_uninstalls_a_signed_wasm_extension() {
     let loaded = crate::source::load_wasm_files(&probe, vec![wasm_path])
         .await
         .unwrap();
-    let pkg = loaded[0].1.pkg.clone();
-    let source_count = loaded[0].1.sources.len();
+    drop(probe);
+    let pkg = loaded.first().unwrap().1.pkg.clone();
+    let source_count = loaded.first().unwrap().1.sources.len();
     let digest = crate::extension::install::sha256_hex(&wasm);
     let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
     let base = serve(store(&key, index(&key, 1, &pkg, &digest), &wasm)).await;
@@ -905,13 +878,15 @@ async fn installs_and_uninstalls_a_signed_wasm_extension() {
     ))
     .await;
     assert_eq!(
-        added["data"]["addExtensionStore"]["extensionStore"]["name"], "Test",
+        *added.at("/data/addExtensionStore/extensionStore/name"),
+        "Test",
         "{added}"
     );
     let fetched =
         run("mutation { fetchExtensions(input: {}) { extensions { pkgName } } }".into()).await;
     assert!(
-        fetched["data"]["fetchExtensions"]["extensions"]
+        fetched
+            .at("/data/fetchExtensions/extensions")
             .as_array()
             .unwrap()
             .iter()
@@ -924,7 +899,8 @@ async fn installs_and_uninstalls_a_signed_wasm_extension() {
     ))
     .await;
     assert_eq!(
-        installed["data"]["updateExtension"]["extension"]["isInstalled"], true,
+        *installed.at("/data/updateExtension/extension/isInstalled"),
+        true,
         "{installed}"
     );
     assert_eq!(reg.len(), source_count);
@@ -935,10 +911,12 @@ async fn installs_and_uninstalls_a_signed_wasm_extension() {
     ))
     .await;
     assert_eq!(
-        removed["data"]["updateExtension"]["extension"]["isInstalled"], false,
+        *removed.at("/data/updateExtension/extension/isInstalled"),
+        false,
         "{removed}"
     );
     assert!(reg.is_empty());
+    drop(reg);
     assert!(!dir.join(format!("{pkg}.wasm")).exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -961,7 +939,13 @@ async fn installs_store_packages_and_browses_them_live() {
         r#"mutation {{ addExtensionStore(input: {{ indexUrl: "{index_url}" }}) {{ extensionStore {{ name }} }} }}"#
     ))
     .await;
-    assert!(added["errors"].is_null(), "{added}");
+    assert!(
+        added
+            .get("errors")
+            .unwrap_or(&serde_json::Value::Null)
+            .is_null(),
+        "{added}"
+    );
     run("mutation { fetchExtensions(input: {}) { extensions { pkgName } } }".into()).await;
     for pkg in pkgs.split(',') {
         let installed = run(format!(
@@ -969,7 +953,8 @@ async fn installs_store_packages_and_browses_them_live() {
         ))
         .await;
         assert_eq!(
-            installed["data"]["updateExtension"]["extension"]["isInstalled"], true,
+            *installed.at("/data/updateExtension/extension/isInstalled"),
+            true,
             "{pkg}: {installed}"
         );
     }
@@ -984,6 +969,7 @@ async fn installs_store_packages_and_browses_them_live() {
             eprintln!("{name}: {:?}", page.map(|page| page.mangas.len()));
         }
     }
+    drop(reg);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1013,8 +999,10 @@ async fn serve_signed_store(pkg: &str, include_jar: bool) -> String {
         "iconUrl": format!("{pkg_base}/icon/demo.png")
     });
     if include_jar {
-        resources["jarUrl"] =
-            serde_json::Value::String(format!("{pkg_base}/jar/tachiyomi-en.demo-v1.4.2.jar"));
+        resources.as_object_mut().unwrap().insert(
+            "jarUrl".to_owned(),
+            serde_json::Value::String(format!("{pkg_base}/jar/tachiyomi-en.demo-v1.4.2.jar")),
+        );
     }
     let index_body = serde_json::to_vec(&serde_json::json!({
         "name": "Pinned APK Store",
@@ -1095,7 +1083,8 @@ async fn pinned_store_apk_only_extension_routes_to_apk_install() {
     ))
     .await;
     assert_eq!(
-        added["data"]["addExtensionStore"]["extensionStore"]["name"], "Pinned APK Store",
+        *added.at("/data/addExtensionStore/extensionStore/name"),
+        "Pinned APK Store",
         "{added}"
     );
     assert!(install::is_pinned(&dir, &index_url).unwrap());
@@ -1103,7 +1092,8 @@ async fn pinned_store_apk_only_extension_routes_to_apk_install() {
     let fetched =
         run("mutation { fetchExtensions(input: {}) { extensions { pkgName } } }".into()).await;
     assert!(
-        fetched["data"]["fetchExtensions"]["extensions"]
+        fetched
+            .at("/data/fetchExtensions/extensions")
             .as_array()
             .unwrap()
             .iter()
@@ -1115,16 +1105,24 @@ async fn pinned_store_apk_only_extension_routes_to_apk_install() {
         r#"mutation {{ updateExtension(input: {{ id: "{pkg}", patch: {{ install: true }} }}) {{ extension {{ isInstalled }} }} }}"#
     ))
     .await;
-    assert!(installed["errors"].is_null(), "{installed}");
+    assert!(
+        installed
+            .get("errors")
+            .unwrap_or(&serde_json::Value::Null)
+            .is_null(),
+        "{installed}"
+    );
     assert_eq!(
-        installed["data"]["updateExtension"]["extension"]["isInstalled"], true,
+        *installed.at("/data/updateExtension/extension/isInstalled"),
+        true,
         "{installed}"
     );
     assert!(matches!(reg.get(1001).as_deref(), Some(HostSource::Jvm(_))));
+    drop(reg);
     assert!(dir.join("tachiyomi-en.demo-v1.4.2.jar").is_file());
     assert!(!dir.join(format!("{pkg}.wasm")).exists());
 
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
@@ -1169,19 +1167,33 @@ async fn store_extension_with_jar_url_prefers_jar_over_apk() {
         r#"mutation {{ addExtensionStore(input: {{ indexUrl: "{index_url}" }}) {{ extensionStore {{ name }} }} }}"#
     ))
     .await;
-    assert!(added["errors"].is_null(), "{added}");
+    assert!(
+        added
+            .get("errors")
+            .unwrap_or(&serde_json::Value::Null)
+            .is_null(),
+        "{added}"
+    );
     run("mutation { fetchExtensions(input: {}) { extensions { pkgName } } }".into()).await;
 
     let installed = run(format!(
         r#"mutation {{ updateExtension(input: {{ id: "{pkg}", patch: {{ install: true }} }}) {{ extension {{ isInstalled }} }} }}"#
     ))
     .await;
-    assert!(installed["errors"].is_null(), "{installed}");
+    assert!(
+        installed
+            .get("errors")
+            .unwrap_or(&serde_json::Value::Null)
+            .is_null(),
+        "{installed}"
+    );
     assert_eq!(
-        installed["data"]["updateExtension"]["extension"]["isInstalled"], true,
+        *installed.at("/data/updateExtension/extension/isInstalled"),
+        true,
         "{installed}"
     );
     assert!(matches!(reg.get(1001).as_deref(), Some(HostSource::Jvm(_))));
+    drop(reg);
     assert!(dir.join("tachiyomi-en.demo-v1.4.2.jar").is_file());
     assert!(!dir.join("tachiyomi-en.demo-v1.4.2.apk").exists());
 
@@ -1195,5 +1207,5 @@ async fn store_extension_with_jar_url_prefers_jar_over_apk() {
     assert!(methods.iter().any(|method| method == "jar.prepare"));
     assert!(!methods.iter().any(|method| method.starts_with("apk.")));
 
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }

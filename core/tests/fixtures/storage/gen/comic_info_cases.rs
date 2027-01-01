@@ -1,4 +1,4 @@
-pub struct ComicInfoCase {
+pub(crate) struct ComicInfoCase {
     pub file: &'static str,
     pub is_error: bool,
     pub title: Option<&'static str>,
@@ -28,7 +28,7 @@ pub struct ComicInfoCase {
     pub manga_status: i32,
 }
 
-pub const COMIC_INFO_CASES: &[ComicInfoCase] = &[
+pub(crate) const COMIC_INFO_CASES: &[ComicInfoCase] = &[
     ComicInfoCase {
         file: "full.xml",
         is_error: false,
@@ -756,7 +756,7 @@ pub const COMIC_INFO_CASES: &[ComicInfoCase] = &[
     },
 ];
 
-pub const STATUS_FROM_COMIC_INFO: &[(&str, i32)] = &[
+pub(crate) const STATUS_FROM_COMIC_INFO: &[(&str, i32)] = &[
     ("Ongoing", 1),
     ("Completed", 2),
     ("Licensed", 3),
@@ -769,7 +769,7 @@ pub const STATUS_FROM_COMIC_INFO: &[(&str, i32)] = &[
     ("", 0),
 ];
 
-pub const STATUS_FROM_SMANGA: &[(i64, &str)] = &[
+pub(crate) const STATUS_FROM_SMANGA: &[(i64, &str)] = &[
     (-1, "Unknown"),
     (0, "Unknown"),
     (1, "Ongoing"),

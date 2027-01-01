@@ -36,7 +36,7 @@ pub(super) enum Command {
     Remember(ExtensionLoad),
 }
 
-pub(super) fn disconnected() -> SourceError {
+pub(super) const fn disconnected() -> SourceError {
     SourceError::Io {
         host_unreachable: true,
     }
@@ -116,10 +116,10 @@ impl Connection {
             disconnected()
         };
         for (_, pending) in self.pending.drain() {
-            let _ = pending.reply.send(Err(error.clone()));
+            drop(pending.reply.send(Err(error.clone())));
         }
         for rpc in self.queued.drain(..) {
-            let _ = rpc.reply.send(Err(error.clone()));
+            drop(rpc.reply.send(Err(error.clone())));
         }
         self.writer.abort();
         if let Some(mut child) = self.child.take() {
@@ -133,7 +133,7 @@ impl Connection {
                 return false;
             }
             if self.queued.len() >= CAPACITY {
-                let _ = rpc.reply.send(Err(writer_full()));
+                drop(rpc.reply.send(Err(writer_full())));
             } else {
                 self.queued.push_back(rpc);
             }
@@ -162,7 +162,7 @@ impl Connection {
                 true
             }
             Err(mpsc::error::TrySendError::Full(_)) => {
-                let _ = reply.send(Err(writer_full()));
+                drop(reply.send(Err(writer_full())));
                 true
             }
             Err(mpsc::error::TrySendError::Closed(_)) => false,
@@ -197,10 +197,12 @@ impl Connection {
                         .pending
                         .get(progress_token)
                         .and_then(|rpc| rpc.progress.as_ref())
+                    && let Err(mpsc::error::TrySendError::Closed(_)) = progress.try_send(*percent)
+                    && let Some(rpc) = self.pending.get_mut(progress_token)
                 {
-                    let _ = progress.try_send(*percent);
+                    rpc.progress = None;
                 }
-                let _ = notifications.send(notification);
+                drop(notifications.send(notification));
             }
             return true;
         }
@@ -222,7 +224,7 @@ impl Connection {
                 } else {
                     Ok(value.get("result").cloned().unwrap_or(Value::Null))
                 };
-                let _ = pending.reply.send(result);
+                drop(pending.reply.send(result));
             }
         }
         true
@@ -244,8 +246,9 @@ async fn stop_child(child: &mut Child) {
     if tokio::time::timeout(Duration::from_secs(2), child.wait())
         .await
         .is_err()
+        && let Err(error) = child.kill().await
     {
-        let _ = child.kill().await;
+        eprintln!("client_actor: kill failed: {error}");
     }
 }
 
@@ -378,7 +381,9 @@ impl HostActor {
                 }
             }
             Command::Running(reply) => {
-                let _ = reply.send(self.connection.is_some());
+                if reply.send(self.connection.is_some()).is_err() {
+                    eprintln!("client_actor: reply receiver closed");
+                }
             }
             Command::Remember(extension) => {
                 if !self.extensions.contains(&extension) {
@@ -418,7 +423,7 @@ impl HostActor {
             return;
         }
         if self.connection.as_ref().is_some_and(Connection::is_full) {
-            let _ = rpc.reply.send(Err(writer_full()));
+            drop(rpc.reply.send(Err(writer_full())));
             return;
         }
         let mut loading = None;
@@ -433,14 +438,14 @@ impl HostActor {
                 self.extensions
                     .retain(|extension| extension.jar_path != *jar_path);
                 if self.connection.is_none() {
-                    let _ = rpc.reply.send(Ok(Value::Null));
+                    drop(rpc.reply.send(Ok(Value::Null)));
                     return;
                 }
             }
             None => {}
         }
         if self.connection.is_none() && self.start(loading).await.is_err() {
-            let _ = rpc.reply.send(Err(disconnected()));
+            drop(rpc.reply.send(Err(disconnected())));
             return;
         }
         if let Some(connection) = &mut self.connection

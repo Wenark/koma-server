@@ -276,10 +276,11 @@ async fn queue_library_side_effects(
     if patch.in_library.is_none() {
         return Ok(());
     }
-    let updater = ctx.data::<Arc<Updater>>()?;
     let mangas = get_uninitialized_mangas_by_ids(conn, user_id, ids).await?;
-    updater.add_mangas_to_queue(mangas, Some(user_id)).await;
-    let gql = gql_context(ctx)?;
+    ctx.data::<Arc<Updater>>()?
+        .add_mangas_to_queue(mangas, Some(user_id))
+        .await;
+    let db = &gql_context(ctx)?.db;
     let registry = ctx.data::<Arc<SourceRegistry>>()?;
     let image_dirs = ctx.data::<Arc<ImageCacheDirs>>()?;
     let dirs = Dirs {
@@ -290,14 +291,14 @@ async fn queue_library_side_effects(
         if let Some(scope) = ctx.data_opt::<crate::lifecycle::TaskScope>() {
             crate::library::thumbnail::handle_manga_thumbnail_in_scope(
                 scope,
-                Arc::clone(&gql.db),
+                Arc::clone(db),
                 Arc::clone(registry),
                 dirs.clone(),
                 i64::from(manga_id),
             );
         } else {
             handle_manga_thumbnail_in_background(
-                Arc::clone(&gql.db),
+                Arc::clone(db),
                 Arc::clone(registry),
                 dirs.clone(),
                 i64::from(manga_id),
@@ -370,8 +371,15 @@ impl MangaMutation {
             async {
                 let user_id = require_user_id(ctx)?;
                 let conn = db_connection(ctx).await?;
-                let registry = ctx.data::<Arc<SourceRegistry>>()?;
-                update_manga_and_chapters(&conn, registry, input.id, true, false, None).await?;
+                update_manga_and_chapters(
+                    &conn,
+                    ctx.data::<Arc<SourceRegistry>>()?,
+                    input.id,
+                    true,
+                    false,
+                    None,
+                )
+                .await?;
                 let manga = load_manga_by_id(&conn, user_id, input.id).await?;
                 Ok(Some(FetchMangaPayload {
                     client_mutation_id: input.client_mutation_id,
@@ -391,18 +399,15 @@ impl MangaMutation {
         crate::graphql::errors::nullable_field(ctx, async {
             let user_id = require_user_id(ctx)?;
             let conn = db_connection(ctx).await?;
-            let registry = ctx.data::<Arc<SourceRegistry>>()?;
-            let sync = ctx
-                .data_opt::<Arc<crate::syncyomi::SyncRuntime>>()
-                .map(Arc::as_ref);
             let update_error = crate::update::update_manga_and_chapters_with_sync(
                 &conn,
-                registry,
+                ctx.data::<Arc<SourceRegistry>>()?,
                 input.id,
                 input.fetch_manga,
                 input.fetch_chapters,
                 None,
-                sync,
+                ctx.data_opt::<Arc<crate::syncyomi::SyncRuntime>>()
+                    .map(Arc::as_ref),
             )
             .await
             .err();

@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use std::fs;
 use std::sync::Arc;
 
@@ -36,8 +37,10 @@ fn build_schema(dirs: Option<ImageCacheDirs>) -> TestSchema {
 }
 
 async fn exec(schema: &TestSchema, db: &Arc<Database>, user: UserType, query: &str) -> JsonValue {
-    let ctx = GraphQLContext::new(Arc::clone(db), user);
-    let req = attach_request_data(Request::new(query), ctx);
+    let req = attach_request_data(
+        Request::new(query),
+        GraphQLContext::new(Arc::clone(db), user),
+    );
     let resp = schema.execute(req).await;
     serde_json::to_value(resp).unwrap()
 }
@@ -54,11 +57,12 @@ async fn category_and_categories_queries() {
         "{ category(id: 0) { id } }",
     )
     .await;
-    assert_eq!(unauth["errors"][0]["message"], "Unauthorized");
+    unauth.assert_at("/errors/0/message", "Unauthorized");
 
     let missing = exec(&schema, &db, admin_user(), "{ category(id: 999) { id } }").await;
     assert!(
-        missing["errors"][0]["message"]
+        missing
+            .at("/errors/0/message")
             .as_str()
             .unwrap()
             .contains("Category not found")
@@ -71,9 +75,9 @@ async fn category_and_categories_queries() {
         "{ category(id: 0) { id name order default isDefaultCategory } }",
     )
     .await;
-    assert_eq!(found["data"]["category"]["id"], 0);
-    assert_eq!(found["data"]["category"]["name"], "Default");
-    assert_eq!(found["data"]["category"]["isDefaultCategory"], true);
+    found.assert_at("/data/category/id", 0);
+    found.assert_at("/data/category/name", "Default");
+    found.assert_at("/data/category/isDefaultCategory", true);
 
     exec(
         &schema,
@@ -97,16 +101,14 @@ async fn category_and_categories_queries() {
         r"{ categories(order: [{ by: NAME, byType: ASC }], first: 2) { totalCount nodes { name } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }",
     )
     .await;
-    assert_eq!(list["data"]["categories"]["totalCount"], 3);
-    assert_eq!(list["data"]["categories"]["nodes"][0]["name"], "Action");
-    assert_eq!(list["data"]["categories"]["nodes"][1]["name"], "Comedy");
-    assert_eq!(list["data"]["categories"]["pageInfo"]["hasNextPage"], true);
-    assert_eq!(
-        list["data"]["categories"]["pageInfo"]["hasPreviousPage"],
-        false
-    );
+    list.assert_at("/data/categories/totalCount", 3);
+    list.assert_at("/data/categories/nodes/0/name", "Action");
+    list.assert_at("/data/categories/nodes/1/name", "Comedy");
+    list.assert_at("/data/categories/pageInfo/hasNextPage", true);
+    list.assert_at("/data/categories/pageInfo/hasPreviousPage", false);
 
-    let end_cursor = list["data"]["categories"]["pageInfo"]["endCursor"]
+    let end_cursor = list
+        .at("/data/categories/pageInfo/endCursor")
         .as_str()
         .unwrap();
     let page2 = exec(
@@ -118,15 +120,9 @@ async fn category_and_categories_queries() {
         ),
     )
     .await;
-    assert_eq!(page2["data"]["categories"]["nodes"][0]["name"], "Default");
-    assert_eq!(
-        page2["data"]["categories"]["pageInfo"]["hasNextPage"],
-        false
-    );
-    assert_eq!(
-        page2["data"]["categories"]["pageInfo"]["hasPreviousPage"],
-        true
-    );
+    page2.assert_at("/data/categories/nodes/0/name", "Default");
+    page2.assert_at("/data/categories/pageInfo/hasNextPage", false);
+    page2.assert_at("/data/categories/pageInfo/hasPreviousPage", true);
 
     let filtered = exec(
         &schema,
@@ -135,8 +131,8 @@ async fn category_and_categories_queries() {
         r#"{ categories(filter: { name: { equalTo: "Action" } }) { totalCount nodes { name } } }"#,
     )
     .await;
-    assert_eq!(filtered["data"]["categories"]["totalCount"], 1);
-    assert_eq!(filtered["data"]["categories"]["nodes"][0]["name"], "Action");
+    filtered.assert_at("/data/categories/totalCount", 1);
+    filtered.assert_at("/data/categories/nodes/0/name", "Action");
 
     let cond = exec(
         &schema,
@@ -145,8 +141,8 @@ async fn category_and_categories_queries() {
         r"{ categories(condition: { isDefaultCategory: true }) { totalCount nodes { name } } }",
     )
     .await;
-    assert_eq!(cond["data"]["categories"]["totalCount"], 1);
-    assert_eq!(cond["data"]["categories"]["nodes"][0]["name"], "Default");
+    cond.assert_at("/data/categories/totalCount", 1);
+    cond.assert_at("/data/categories/nodes/0/name", "Default");
 }
 
 async fn create_category(schema: &TestSchema, db: &Arc<Database>, name: &str) -> i64 {
@@ -159,7 +155,8 @@ async fn create_category(schema: &TestSchema, db: &Arc<Database>, name: &str) ->
         ),
     )
     .await;
-    created["data"]["createCategory"]["category"]["id"]
+    created
+        .at("/data/createCategory/category/id")
         .as_i64()
         .unwrap()
 }
@@ -176,10 +173,7 @@ async fn category_create_and_update_mutations() {
         r#"mutation { createCategory(input: { name: "default" }) { category { id } } }"#,
     )
     .await;
-    assert_eq!(
-        bad_default["errors"][0]["message"],
-        "'name' must not be Default"
-    );
+    bad_default.assert_at("/errors/0/message", "'name' must not be Default");
 
     let bad_order = exec(
         &schema,
@@ -188,10 +182,7 @@ async fn category_create_and_update_mutations() {
         r#"mutation { createCategory(input: { name: "Bad", order: 0 }) { category { id } } }"#,
     )
     .await;
-    assert_eq!(
-        bad_order["errors"][0]["message"],
-        "'order' must not be <= 0"
-    );
+    bad_order.assert_at("/errors/0/message", "'order' must not be <= 0");
 
     let created = exec(
         &schema,
@@ -200,16 +191,11 @@ async fn category_create_and_update_mutations() {
         r#"mutation { createCategory(input: { clientMutationId: "c1", name: "SciFi", includeInUpdate: INCLUDE }) { clientMutationId category { id name order includeInUpdate } } }"#,
     )
     .await;
-    assert_eq!(created["data"]["createCategory"]["clientMutationId"], "c1");
-    assert_eq!(
-        created["data"]["createCategory"]["category"]["name"],
-        "SciFi"
-    );
-    assert_eq!(
-        created["data"]["createCategory"]["category"]["includeInUpdate"],
-        "INCLUDE"
-    );
-    let scifi_id = created["data"]["createCategory"]["category"]["id"]
+    created.assert_at("/data/createCategory/clientMutationId", "c1");
+    created.assert_at("/data/createCategory/category/name", "SciFi");
+    created.assert_at("/data/createCategory/category/includeInUpdate", "INCLUDE");
+    let scifi_id = created
+        .at("/data/createCategory/category/id")
         .as_i64()
         .unwrap();
 
@@ -220,7 +206,7 @@ async fn category_create_and_update_mutations() {
         r#"mutation { createCategory(input: { name: "SciFi" }) { category { id } } }"#,
     )
     .await;
-    assert_eq!(dup["errors"][0]["message"], "'name' must be unique");
+    dup.assert_at("/errors/0/message", "'name' must be unique");
 
     let updated = exec(
         &schema,
@@ -231,15 +217,9 @@ async fn category_create_and_update_mutations() {
         ),
     )
     .await;
-    assert_eq!(updated["data"]["updateCategory"]["clientMutationId"], "u1");
-    assert_eq!(
-        updated["data"]["updateCategory"]["category"]["name"],
-        "Sci-Fi"
-    );
-    assert_eq!(
-        updated["data"]["updateCategory"]["category"]["includeInDownload"],
-        "EXCLUDE"
-    );
+    updated.assert_at("/data/updateCategory/clientMutationId", "u1");
+    updated.assert_at("/data/updateCategory/category/name", "Sci-Fi");
+    updated.assert_at("/data/updateCategory/category/includeInDownload", "EXCLUDE");
 
     let protect_default = exec(
         &schema,
@@ -248,10 +228,7 @@ async fn category_create_and_update_mutations() {
         r#"mutation { updateCategory(input: { id: 0, patch: { name: "Hacked" } }) { category { name } } }"#,
     )
     .await;
-    assert_eq!(
-        protect_default["data"]["updateCategory"]["category"]["name"],
-        "Default"
-    );
+    protect_default.assert_at("/data/updateCategory/category/name", "Default");
 }
 
 #[tokio::test]
@@ -271,7 +248,8 @@ async fn category_batch_order_and_delete_mutations() {
     )
     .await;
     assert_eq!(
-        batch_updated["data"]["updateCategories"]["categories"]
+        batch_updated
+            .at("/data/updateCategories/categories")
             .as_array()
             .unwrap()
             .len(),
@@ -287,7 +265,7 @@ async fn category_batch_order_and_delete_mutations() {
         ),
     )
     .await;
-    assert_eq!(bad_pos["errors"][0]["message"], "'order' must not be <= 0");
+    bad_pos.assert_at("/errors/0/message", "'order' must not be <= 0");
 
     let reordered = exec(
         &schema,
@@ -298,12 +276,9 @@ async fn category_batch_order_and_delete_mutations() {
         ),
     )
     .await;
+    reordered.assert_at("/data/updateCategoryOrder/clientMutationId", "o1");
     assert_eq!(
-        reordered["data"]["updateCategoryOrder"]["clientMutationId"],
-        "o1"
-    );
-    assert_eq!(
-        reordered["data"]["updateCategoryOrder"]["categories"][1]["id"],
+        *reordered.at("/data/updateCategoryOrder/categories/1/id"),
         drama_id
     );
 
@@ -314,7 +289,7 @@ async fn category_batch_order_and_delete_mutations() {
         r"mutation { deleteCategory(input: { categoryId: 0 }) { category { id } mangas { id } } }",
     )
     .await;
-    assert!(del_default["data"]["deleteCategory"]["category"].is_null());
+    assert!(del_default.at("/data/deleteCategory/category").is_null());
 
     let del_drama = exec(
         &schema,
@@ -325,14 +300,8 @@ async fn category_batch_order_and_delete_mutations() {
         ),
     )
     .await;
-    assert_eq!(
-        del_drama["data"]["deleteCategory"]["clientMutationId"],
-        "d1"
-    );
-    assert_eq!(
-        del_drama["data"]["deleteCategory"]["category"]["id"],
-        drama_id
-    );
+    del_drama.assert_at("/data/deleteCategory/clientMutationId", "d1");
+    assert_eq!(*del_drama.at("/data/deleteCategory/category/id"), drama_id);
 }
 
 #[tokio::test]
@@ -350,7 +319,7 @@ async fn category_meta_mutations() {
         ),
     )
     .await;
-    assert_eq!(set_meta["data"]["setCategoryMeta"]["meta"]["key"], "k1");
+    set_meta.assert_at("/data/setCategoryMeta/meta/key", "k1");
 
     let del_meta = exec(
         &schema,
@@ -361,14 +330,8 @@ async fn category_meta_mutations() {
         ),
     )
     .await;
-    assert_eq!(
-        del_meta["data"]["deleteCategoryMeta"]["meta"]["value"],
-        "v1"
-    );
-    assert_eq!(
-        del_meta["data"]["deleteCategoryMeta"]["category"]["id"],
-        cat_id
-    );
+    del_meta.assert_at("/data/deleteCategoryMeta/meta/value", "v1");
+    assert_eq!(*del_meta.at("/data/deleteCategoryMeta/category/id"), cat_id);
 
     let set_metas = exec(
         &schema,
@@ -380,7 +343,8 @@ async fn category_meta_mutations() {
     )
     .await;
     assert_eq!(
-        set_metas["data"]["setCategoryMetas"]["metas"]
+        set_metas
+            .at("/data/setCategoryMetas/metas")
             .as_array()
             .unwrap()
             .len(),
@@ -396,9 +360,9 @@ async fn category_meta_mutations() {
         ),
     )
     .await;
-    assert_eq!(
-        bad_del_metas["errors"][0]["message"],
-        "Either 'keys' or 'prefixes' must be provided for each item"
+    bad_del_metas.assert_at(
+        "/errors/0/message",
+        "Either 'keys' or 'prefixes' must be provided for each item",
     );
 
     let del_metas = exec(
@@ -411,7 +375,8 @@ async fn category_meta_mutations() {
     )
     .await;
     assert_eq!(
-        del_metas["data"]["deleteCategoryMetas"]["metas"]
+        del_metas
+            .at("/data/deleteCategoryMetas/metas")
             .as_array()
             .unwrap()
             .len(),
@@ -447,10 +412,7 @@ async fn manga_category_mutations() {
         ),
     )
     .await;
-    assert_eq!(
-        add_manga["data"]["updateMangaCategories"]["manga"]["title"],
-        "One Piece"
-    );
+    add_manga.assert_at("/data/updateMangaCategories/manga/title", "One Piece");
 
     let missing_manga = exec(
         &schema,
@@ -460,7 +422,8 @@ async fn manga_category_mutations() {
     )
     .await;
     assert!(
-        missing_manga["errors"][0]["message"]
+        missing_manga
+            .at("/errors/0/message")
             .as_str()
             .unwrap()
             .contains("Manga not found")
@@ -476,7 +439,8 @@ async fn manga_category_mutations() {
     )
     .await;
     assert_eq!(
-        add_mangas["data"]["updateMangasCategories"]["mangas"]
+        add_mangas
+            .at("/data/updateMangasCategories/mangas")
             .as_array()
             .unwrap()
             .len(),
@@ -496,8 +460,8 @@ async fn global_meta_queries_and_mutations() {
         r#"mutation { setGlobalMeta(input: { clientMutationId: "g1", meta: { key: "theme", value: "dark" } }) { clientMutationId meta { key value } } }"#,
     )
     .await;
-    assert_eq!(set_one["data"]["setGlobalMeta"]["clientMutationId"], "g1");
-    assert_eq!(set_one["data"]["setGlobalMeta"]["meta"]["value"], "dark");
+    set_one.assert_at("/data/setGlobalMeta/clientMutationId", "g1");
+    set_one.assert_at("/data/setGlobalMeta/meta/value", "dark");
 
     let get_one = exec(
         &schema,
@@ -506,7 +470,7 @@ async fn global_meta_queries_and_mutations() {
         r#"{ meta(key: "theme") { key value } }"#,
     )
     .await;
-    assert_eq!(get_one["data"]["meta"]["value"], "dark");
+    get_one.assert_at("/data/meta/value", "dark");
 
     let missing = exec(
         &schema,
@@ -516,7 +480,8 @@ async fn global_meta_queries_and_mutations() {
     )
     .await;
     assert!(
-        missing["errors"][0]["message"]
+        missing
+            .at("/errors/0/message")
             .as_str()
             .unwrap()
             .contains("GlobalMeta not found")
@@ -530,7 +495,8 @@ async fn global_meta_queries_and_mutations() {
     )
     .await;
     assert_eq!(
-        set_many["data"]["setGlobalMetas"]["metas"]
+        set_many
+            .at("/data/setGlobalMetas/metas")
             .as_array()
             .unwrap()
             .len(),
@@ -544,9 +510,9 @@ async fn global_meta_queries_and_mutations() {
         r"{ metas(order: [{ by: KEY, byType: ASC }], first: 2) { totalCount nodes { key value } pageInfo { hasNextPage hasPreviousPage endCursor } } }",
     )
     .await;
-    assert_eq!(list["data"]["metas"]["totalCount"], 3);
-    assert_eq!(list["data"]["metas"]["nodes"][0]["key"], "theme");
-    assert_eq!(list["data"]["metas"]["pageInfo"]["hasNextPage"], true);
+    list.assert_at("/data/metas/totalCount", 3);
+    list.assert_at("/data/metas/nodes/0/key", "theme");
+    list.assert_at("/data/metas/pageInfo/hasNextPage", true);
 
     let bad_del = exec(
         &schema,
@@ -555,9 +521,9 @@ async fn global_meta_queries_and_mutations() {
         r"mutation { deleteGlobalMetas(input: {}) { metas { key } } }",
     )
     .await;
-    assert_eq!(
-        bad_del["errors"][0]["message"],
-        "Either 'keys' or 'prefixes' must be provided"
+    bad_del.assert_at(
+        "/errors/0/message",
+        "Either 'keys' or 'prefixes' must be provided",
     );
 
     let del_prefix = exec(
@@ -568,7 +534,8 @@ async fn global_meta_queries_and_mutations() {
     )
     .await;
     assert_eq!(
-        del_prefix["data"]["deleteGlobalMetas"]["metas"]
+        del_prefix
+            .at("/data/deleteGlobalMetas/metas")
             .as_array()
             .unwrap()
             .len(),
@@ -582,7 +549,7 @@ async fn global_meta_queries_and_mutations() {
         r#"mutation { deleteGlobalMeta(input: { key: "theme" }) { meta { key value } } }"#,
     )
     .await;
-    assert_eq!(del_one["data"]["deleteGlobalMeta"]["meta"]["value"], "dark");
+    del_one.assert_at("/data/deleteGlobalMeta/meta/value", "dark");
 }
 
 #[tokio::test]
@@ -609,7 +576,7 @@ async fn clear_cached_images_mutation_and_permissions() {
     let query = r#"mutation { clearCachedImages(input: { clientMutationId: "img1", downloadedThumbnails: true, cachedThumbnails: true, cachedPages: false }) { clientMutationId downloadedThumbnails cachedThumbnails cachedPages } }"#;
 
     let visitor = exec(&schema, &db, UserType::Visitor, query).await;
-    assert_eq!(visitor["errors"][0]["message"], "Unauthorized");
+    visitor.assert_at("/errors/0/message", "Unauthorized");
 
     let denied_user = UserType::User {
         id: 2,
@@ -617,19 +584,16 @@ async fn clear_cached_images_mutation_and_permissions() {
         roles: vec![UserRole::User],
     };
     let forbidden = exec(&schema, &db, denied_user, query).await;
-    assert_eq!(forbidden["errors"][0]["message"], "Forbidden");
+    forbidden.assert_at("/errors/0/message", "Forbidden");
 
     let ok = exec(&schema, &db, admin_user(), query).await;
-    assert_eq!(ok["data"]["clearCachedImages"]["clientMutationId"], "img1");
-    assert_eq!(
-        ok["data"]["clearCachedImages"]["downloadedThumbnails"],
-        true
-    );
-    assert_eq!(ok["data"]["clearCachedImages"]["cachedThumbnails"], true);
-    assert!(ok["data"]["clearCachedImages"]["cachedPages"].is_null());
+    ok.assert_at("/data/clearCachedImages/clientMutationId", "img1");
+    ok.assert_at("/data/clearCachedImages/downloadedThumbnails", true);
+    ok.assert_at("/data/clearCachedImages/cachedThumbnails", true);
+    assert!(ok.at("/data/clearCachedImages/cachedPages").is_null());
     assert!(!dl.exists());
     assert!(!thumb.exists());
     assert!(pages.exists());
 
-    let _ = fs::remove_dir_all(&base);
+    crate::remove_test_dir(&base);
 }

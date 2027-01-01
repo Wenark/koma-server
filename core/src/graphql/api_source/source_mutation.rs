@@ -281,6 +281,34 @@ fn extract_pref_value(pref: &CorePreference, change: &SourcePreferenceChange) ->
     }
 }
 
+async fn apply_preference_change(
+    conn: &crate::db::Connection,
+    registry: &Arc<SourceRegistry>,
+    input: &UpdateSourcePreferenceInput,
+) -> Result<(Vec<CorePreference>, SourceType)> {
+    let source_id = input.source.value();
+    let source = registry
+        .get(source_id)
+        .ok_or_else(|| Error::new(format!("Source not found: {source_id}")))?;
+
+    let prefs = source.preferences().await?;
+    let (position, target) = usize::try_from(input.change.position)
+        .ok()
+        .and_then(|index| prefs.get(index).map(|pref| (index, pref)))
+        .ok_or_else(|| index_out_of_bounds(input.change.position, prefs.len()))?;
+    let pref_value = extract_pref_value(target, &input.change)?;
+    let updated_prefs = source.set_preference(position, pref_value).await?;
+    drop(source);
+    registry.invalidate_filters(source_id);
+
+    let source_type = load_sources_by_ids(conn, &[source_id], Some(registry))
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::new(format!("Source not found: {source_id}")))?;
+    Ok((updated_prefs, source_type))
+}
+
 async fn load_sources_by_ids(
     conn: &crate::db::Connection,
     ids: &[i64],
@@ -354,7 +382,6 @@ impl SourceMutationRoot {
         crate::graphql::errors::nullable_field(ctx, async {
             let user_id = require_user_id(ctx)?;
             let conn = db_connection(ctx).await?;
-            let registry = ctx.data_opt::<Arc<SourceRegistry>>();
             let source_id = input.source_id.value();
 
             let mut rows = conn
@@ -380,7 +407,7 @@ impl SourceMutationRoot {
             .await
             ?;
 
-            let source = load_sources_by_ids(&conn, &[source_id], registry)
+            let source = load_sources_by_ids(&conn, &[source_id], ctx.data_opt::<Arc<SourceRegistry>>())
                 .await?
                 .into_iter()
                 .next();
@@ -402,7 +429,6 @@ impl SourceMutationRoot {
         crate::graphql::errors::nullable_field(ctx, async {
             let user_id = require_user_id(ctx)?;
             let conn = db_connection(ctx).await?;
-            let registry = ctx.data_opt::<Arc<SourceRegistry>>();
 
             let mut meta_by_source_id: HashMap<i64, HashMap<String, String>> = HashMap::new();
             for item in &input.items {
@@ -451,7 +477,7 @@ impl SourceMutationRoot {
                 }
             }
 
-            let sources = load_sources_by_ids(&conn, &all_source_ids, registry).await?;
+            let sources = load_sources_by_ids(&conn, &all_source_ids, ctx.data_opt::<Arc<SourceRegistry>>()).await?;
 
             Ok(Some(SetSourceMetasPayload {
                 client_mutation_id: input.client_mutation_id,
@@ -482,7 +508,6 @@ impl SourceMutationRoot {
 
                 let user_id = require_user_id(ctx)?;
                 let conn = db_connection(ctx).await?;
-                let registry = ctx.data_opt::<Arc<SourceRegistry>>();
 
                 let mut deleted_metas = Vec::new();
                 let mut all_source_ids = HashSet::new();
@@ -532,7 +557,9 @@ impl SourceMutationRoot {
                 }
 
                 let ids_vec: Vec<i64> = all_source_ids.into_iter().collect();
-                let sources = load_sources_by_ids(&conn, &ids_vec, registry).await?;
+                let sources =
+                    load_sources_by_ids(&conn, &ids_vec, ctx.data_opt::<Arc<SourceRegistry>>())
+                        .await?;
 
                 Ok(Some(DeleteSourceMetasPayload {
                     client_mutation_id: input.client_mutation_id,
@@ -642,26 +669,9 @@ impl SourceMutationRoot {
             ctx,
             async {
                 let conn = db_connection(ctx).await?;
-                let registry = ctx.data::<Arc<SourceRegistry>>()?;
-                let source_id = input.source.value();
-                let source = registry
-                    .get(source_id)
-                    .ok_or_else(|| Error::new(format!("Source not found: {source_id}")))?;
-
-                let prefs = source.preferences().await?;
-                let (position, target) = usize::try_from(input.change.position)
-                    .ok()
-                    .and_then(|index| prefs.get(index).map(|pref| (index, pref)))
-                    .ok_or_else(|| index_out_of_bounds(input.change.position, prefs.len()))?;
-                let pref_value = extract_pref_value(target, &input.change)?;
-                let updated_prefs = source.set_preference(position, pref_value).await?;
-                registry.invalidate_filters(source_id);
-
-                let source_type = load_sources_by_ids(&conn, &[source_id], Some(registry))
-                    .await?
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| Error::new(format!("Source not found: {source_id}")))?;
+                let (updated_prefs, source_type) =
+                    apply_preference_change(&conn, ctx.data::<Arc<SourceRegistry>>()?, &input)
+                        .await?;
 
                 Ok(Some(UpdateSourcePreferencePayload {
                     client_mutation_id: input.client_mutation_id,

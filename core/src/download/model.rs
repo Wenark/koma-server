@@ -15,7 +15,12 @@ pub enum DownloadState {
 impl DownloadState {
     #[must_use]
     pub const fn state(self) -> i32 {
-        self as i32
+        match self {
+            Self::Queued => 0,
+            Self::Downloading => 1,
+            Self::Finished => 2,
+            Self::Error => 3,
+        }
     }
 }
 

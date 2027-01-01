@@ -5,7 +5,9 @@ use super::Error;
 pub(crate) fn integer(row: &Row, index: usize) -> Result<i64, Error> {
     match row.get_value(index)? {
         Value::Integer(value) => Ok(value),
-        other => Err(mismatch(index, &other)),
+        other @ (Value::Null | Value::Real(_) | Value::Text(_) | Value::Blob(_)) => {
+            Err(mismatch(index, &other))
+        }
     }
 }
 
@@ -13,7 +15,9 @@ pub(crate) fn text(row: &Row, index: usize) -> Result<String, Error> {
     match row.get_value(index)? {
         Value::Text(value) => Ok(value),
         Value::Null => Ok(String::new()),
-        other => Err(mismatch(index, &other)),
+        other @ (Value::Integer(_) | Value::Real(_) | Value::Blob(_)) => {
+            Err(mismatch(index, &other))
+        }
     }
 }
 
@@ -21,7 +25,9 @@ pub(crate) fn optional_text(row: &Row, index: usize) -> Result<Option<String>, E
     match row.get_value(index)? {
         Value::Text(value) => Ok(Some(value)),
         Value::Null => Ok(None),
-        other => Err(mismatch(index, &other)),
+        other @ (Value::Integer(_) | Value::Real(_) | Value::Blob(_)) => {
+            Err(mismatch(index, &other))
+        }
     }
 }
 

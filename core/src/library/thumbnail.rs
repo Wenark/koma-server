@@ -26,7 +26,7 @@ impl UpdateThumbnailRefresh {
 impl ThumbnailRefresh for UpdateThumbnailRefresh {
     async fn refresh_thumbnail_url(&self, manga_id: i64) -> Result<Option<String>, Error> {
         let conn = db::connect(&self.db).await?;
-        let id = i32::try_from(manga_id).map_err(|_| Error::Invalid("manga id out of range"))?;
+        let id = i32::try_from(manga_id).or(Err(Error::Invalid("manga id out of range")))?;
         update_manga_and_chapters(&conn, &self.registry, id, true, false, None)
             .await
             .map_err(|error| Error::Io(error.to_string()))?;
@@ -63,7 +63,9 @@ pub fn handle_manga_thumbnail_in_background(
     manga_id: i64,
 ) {
     tokio::spawn(async move {
-        let _ = run_in_background(db, registry, &dirs, manga_id).await;
+        if let Err(error) = run_in_background(db, registry, &dirs, manga_id).await {
+            eprintln!("thumbnail: run in background failed: {error}");
+        }
     });
 }
 
@@ -91,12 +93,16 @@ async fn run_in_background(
 ) -> Result<(), Error> {
     let conn = db::connect(&db).await?;
     let refresher = UpdateThumbnailRefresh::new(db, Arc::clone(&registry));
-    let thumbnails = Thumbnails {
-        sources: &registry,
-        refresher: &refresher,
-        dirs,
-    };
-    let result = handle_manga_thumbnail(&conn, &thumbnails, manga_id).await;
+    let result = handle_manga_thumbnail(
+        &conn,
+        &Thumbnails {
+            sources: &registry,
+            refresher: &refresher,
+            dirs,
+        },
+        manga_id,
+    )
+    .await;
     drop(refresher);
     result
 }

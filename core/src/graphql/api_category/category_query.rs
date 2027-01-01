@@ -53,10 +53,12 @@ impl CategoryOrderBy {
         };
         match self {
             Self::Id => {
-                let id = cursor
-                    .value()
-                    .parse::<i32>()
-                    .map_err(|_| Error::new(format!("Invalid category cursor: {}", cursor.0)))?;
+                let id = cursor.value().parse::<i32>().map_err(|error| {
+                    crate::graphql::errors::with_source(
+                        format!("Invalid category cursor: {}", cursor.0),
+                        error,
+                    )
+                })?;
                 let op = if is_greater { ">" } else { "<" };
                 Ok(SqlFragment::new(
                     format!("category.id {op} ?"),
@@ -65,9 +67,12 @@ impl CategoryOrderBy {
             }
             Self::Name => {
                 let (id_str, name) = cursor_key_value(cursor);
-                let id = id_str
-                    .parse::<i32>()
-                    .map_err(|_| Error::new(format!("Invalid category cursor: {}", cursor.0)))?;
+                let id = id_str.parse::<i32>().map_err(|error| {
+                    crate::graphql::errors::with_source(
+                        format!("Invalid category cursor: {}", cursor.0),
+                        error,
+                    )
+                })?;
                 Ok(if is_greater {
                     greater_not_unique_sql(
                         "category.name",
@@ -86,12 +91,18 @@ impl CategoryOrderBy {
             }
             Self::Order => {
                 let (id_str, order_str) = cursor_key_value(cursor);
-                let id = id_str
-                    .parse::<i32>()
-                    .map_err(|_| Error::new(format!("Invalid category cursor: {}", cursor.0)))?;
-                let order = order_str
-                    .parse::<i32>()
-                    .map_err(|_| Error::new(format!("Invalid category cursor: {}", cursor.0)))?;
+                let id = id_str.parse::<i32>().map_err(|error| {
+                    crate::graphql::errors::with_source(
+                        format!("Invalid category cursor: {}", cursor.0),
+                        error,
+                    )
+                })?;
+                let order = order_str.parse::<i32>().map_err(|error| {
+                    crate::graphql::errors::with_source(
+                        format!("Invalid category cursor: {}", cursor.0),
+                        error,
+                    )
+                })?;
                 Ok(if is_greater {
                     greater_not_unique_sql(
                         "category.sort_order",

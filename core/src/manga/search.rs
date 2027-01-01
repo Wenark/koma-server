@@ -47,8 +47,7 @@ impl FilterCache {
         {
             return Ok(filters.clone());
         }
-        let source = registry.or_stub(source_id);
-        let filters = source.filters().await?;
+        let filters = registry.or_stub(source_id).filters().await?;
         if let Ok(mut guard) = self.cache.write() {
             guard.insert(source_id, filters.clone());
         }
@@ -94,8 +93,10 @@ pub async fn source_search(
     page_num: i32,
     filters: &[FilterChange],
 ) -> Result<PagedMangaList> {
-    let source = registry.or_stub(source_id);
-    let mangas_page = source.search(page_num, search_term, filters).await?;
+    let mangas_page = registry
+        .or_stub(source_id)
+        .search(page_num, search_term, filters)
+        .await?;
     process_entries(conn, source_id, &mangas_page).await
 }
 
@@ -120,6 +121,7 @@ pub async fn source_filter(
     };
     let query = filter_data.search_term.as_deref().unwrap_or("");
     let mangas_page = source.search(page_num, query, &changes).await?;
+    drop(source);
     process_entries(conn, source_id, &mangas_page).await
 }
 
@@ -129,12 +131,12 @@ pub fn convert_filter_changes(
 ) -> Result<Vec<FilterChange>> {
     let mut out = Vec::with_capacity(changes.len());
     for change in changes {
-        let index = usize::try_from(change.position).map_err(|_| {
-            Error::Invalid(format!("filter position out of range: {}", change.position))
-        })?;
-        let filter = filters.get(index).ok_or_else(|| {
-            Error::Invalid(format!("filter position out of range: {}", change.position))
-        })?;
+        let filter = usize::try_from(change.position)
+            .ok()
+            .and_then(|index| filters.get(index))
+            .ok_or_else(|| {
+                Error::Invalid(format!("filter position out of range: {}", change.position))
+            })?;
         if let Some(converted) = convert_one_filter_change(filter, change)? {
             out.push(converted);
         }
@@ -191,18 +193,15 @@ fn convert_one_filter_change(
         } => {
             let nested: RawFilterChange = serde_json::from_str(&change.state)
                 .map_err(|error| Error::Invalid(error.to_string()))?;
-            let child_idx = usize::try_from(nested.position).map_err(|_| {
-                Error::Invalid(format!(
-                    "group filter position out of range: {}",
-                    nested.position
-                ))
-            })?;
-            let child = children.get(child_idx).ok_or_else(|| {
-                Error::Invalid(format!(
-                    "group filter position out of range: {}",
-                    nested.position
-                ))
-            })?;
+            let child = usize::try_from(nested.position)
+                .ok()
+                .and_then(|index| children.get(index))
+                .ok_or_else(|| {
+                    Error::Invalid(format!(
+                        "group filter position out of range: {}",
+                        nested.position
+                    ))
+                })?;
             let nested_change = convert_one_filter_change(child, &nested)?.ok_or_else(|| {
                 Error::Invalid("unsupported nested filter type in group".to_owned())
             })?;
@@ -217,12 +216,12 @@ fn convert_one_filter_change(
 
 pub fn apply_filter_changes(filters: &mut [Filter], changes: &[FilterChange]) -> Result<()> {
     for change in changes {
-        let index = usize::try_from(change.position).map_err(|_| {
-            Error::Invalid(format!("filter position out of range: {}", change.position))
-        })?;
-        let filter = filters.get_mut(index).ok_or_else(|| {
-            Error::Invalid(format!("filter position out of range: {}", change.position))
-        })?;
+        let filter = usize::try_from(change.position)
+            .ok()
+            .and_then(|index| filters.get_mut(index))
+            .ok_or_else(|| {
+                Error::Invalid(format!("filter position out of range: {}", change.position))
+            })?;
         match filter {
             Filter::Header { .. } | Filter::Separator { .. } => {}
             Filter::Select { default, .. } => {
@@ -278,10 +277,7 @@ fn parse_strict_bool(raw: &str) -> Result<bool> {
 }
 
 fn parse_tri_state(raw: &str) -> Result<TriState> {
-    match parse_i32(raw)? {
-        0 => Ok(TriState::Ignore),
-        1 => Ok(TriState::Include),
-        2 => Ok(TriState::Exclude),
-        other => Err(Error::Invalid(format!("invalid tri-state value: {other}"))),
-    }
+    let code = parse_i32(raw)?;
+    TriState::from_code(code)
+        .ok_or_else(|| Error::Invalid(format!("invalid tri-state value: {code}")))
 }

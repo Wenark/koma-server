@@ -567,7 +567,7 @@ async fn resolved_user_is_admin_without_auth() {
     ) -> String {
         match user.0 {
             UserType::Admin { id, .. } => format!("admin {id} {}", basic.0),
-            _ => "other".to_owned(),
+            UserType::User { .. } | UserType::Visitor => "other".to_owned(),
         }
     }
     let deps = plain_deps().await;
@@ -788,9 +788,15 @@ fn request_helpers_parse_cookies_credentials_and_forms() {
         Some("a=1; JSESSIONID=abc.node0 ; b=2")
     );
     let pairs = form_pairs("user=a+b&pass=p%20q&empty=");
-    assert_eq!(pairs[0], ("user".to_owned(), "a b".to_owned()));
-    assert_eq!(pairs[1], ("pass".to_owned(), "p q".to_owned()));
-    assert_eq!(pairs[2], ("empty".to_owned(), String::new()));
+    assert_eq!(
+        *pairs.first().unwrap(),
+        ("user".to_owned(), "a b".to_owned())
+    );
+    assert_eq!(
+        *pairs.get(1).unwrap(),
+        ("pass".to_owned(), "p q".to_owned())
+    );
+    assert_eq!(*pairs.get(2).unwrap(), ("empty".to_owned(), String::new()));
 }
 
 #[test]
@@ -1188,11 +1194,13 @@ async fn graphql_login_and_code_redemptions_share_backoff_per_client() {
                 if index == 8 { "192.0.2.2" } else { "192.0.2.1" },
             )
             .header(CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({"query":queries[index % 3]}).to_string()))
+            .body(Body::from(
+                json!({"query":*queries.get(index % 3).unwrap()}).to_string(),
+            ))
             .unwrap();
         let response = send(router.clone(), request).await;
         let body: Value = serde_json::from_str(&response.body).unwrap();
-        let message = body["errors"][0]["message"].as_str().unwrap();
+        let message = body.pointer("/errors/0/message").unwrap().as_str().unwrap();
         assert_eq!(
             message.contains("Too many failed logins"),
             (5..8).contains(&index),

@@ -285,7 +285,8 @@ impl LocalSource {
             &chapter.name,
             Some(-1.0),
         ));
-        let format = Format::value_of(path).map_err(|_| Error::InvalidChapterFormat)?;
+        let format = Format::value_of(path)
+            .map_err(|crate::local::format::UnknownFormat| Error::InvalidChapterFormat)?;
         if let Format::Epub(file) = format {
             let mut epub = EpubFile::open(&file)?;
             let metadata = epub.fill_chapter_metadata()?;
@@ -399,7 +400,8 @@ impl LocalSource {
             }
         }
         let path = found.ok_or_else(|| Error::Message("Chapter not found".to_owned()))?;
-        Format::value_of(&path).map_err(|_| Error::InvalidChapterFormat)
+        Format::value_of(&path)
+            .map_err(|crate::local::format::UnknownFormat| Error::InvalidChapterFormat)
     }
 
     pub fn get_manga_update(
@@ -425,7 +427,9 @@ impl LocalSource {
         if let Some(cover) = self.cover_manager.find(&manga.url)? {
             manga.thumbnail_url = Some(path_string(&cover));
         }
-        let _ = self.apply_metadata(manga);
+        if let Err(error) = self.apply_metadata(manga) {
+            eprintln!("source: apply metadata failed: {error}");
+        }
         Ok(())
     }
 
@@ -436,7 +440,7 @@ impl LocalSource {
         let legacy_json_file = files.iter().find(|path| extension(path) == "json");
         if let Some(file) = comic_info_file {
             if let Some(no_xml) = no_xml_file {
-                let _ = std::fs::remove_file(no_xml);
+                crate::util::fs::report_cleanup(std::fs::remove_file(no_xml));
             }
             return Self::apply_comic_info_file(file, manga);
         }
@@ -577,9 +581,14 @@ where
             })
             .collect();
         for handle in handles {
-            let part = handle
-                .join()
-                .map_err(|_| Error::Message("local scan worker panicked".to_owned()))??;
+            let part = handle.join().map_err(|payload| {
+                let detail = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("unknown panic");
+                Error::Message(format!("local scan worker panicked: {detail}"))
+            })??;
             output.extend(part);
         }
         Ok(())

@@ -106,7 +106,10 @@ impl From<pages::Error> for RestError {
             | pages::Error::NoThumbnail
             | pages::Error::MissingThumbnail => Self::NotFound,
             pages::Error::Invalid(message) => Self::BadRequest(message.to_owned()),
-            other => Self::Internal(other.to_string()),
+            other @ (pages::Error::Db(_)
+            | pages::Error::Io(_)
+            | pages::Error::Storage(_)
+            | pages::Error::SourceMissing) => Self::Internal(other.to_string()),
         }
     }
 }
@@ -118,7 +121,9 @@ impl From<chapter::Error> for RestError {
             chapter::Error::Invalid(message) => Self::BadRequest(message),
             chapter::Error::Pages(inner) => (*inner).into(),
             chapter::Error::Source(source) => source_error(&source),
-            other => Self::Internal(other.to_string()),
+            other @ (chapter::Error::Db(_) | chapter::Error::Io(_)) => {
+                Self::Internal(other.to_string())
+            }
         }
     }
 }
@@ -129,7 +134,10 @@ fn source_error(error: &SourceError) -> RestError {
         | SourceError::Io {
             host_unreachable: true,
         } => RestError::FailedDependency(error.to_string()),
-        other => RestError::Internal(other.to_string()),
+        other @ (SourceError::Io { .. }
+        | SourceError::Unsupported
+        | SourceError::NotFound
+        | SourceError::Other(_)) => RestError::Internal(other.to_string()),
     }
 }
 
@@ -199,7 +207,7 @@ pub(crate) async fn authorize(
     if opds {
         let basic_valid = basic_credentials_valid(deps, headers);
         return require_user_with_basic_fallback(&user, basic_valid)
-            .map_err(|_| RestError::Unauthorized { challenge: true });
+            .or(Err(RestError::Unauthorized { challenge: true }));
     }
     match user {
         UserType::Admin { id, .. } | UserType::User { id, .. } => Ok(id),

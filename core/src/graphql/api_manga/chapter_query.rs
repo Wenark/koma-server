@@ -530,10 +530,10 @@ fn chapter_from(
     if filter_library {
         use std::fmt::Write;
         let join = if has_manga_user_row { "INNER" } else { "LEFT" };
-        let _ = write!(
+        assert!(write!(
             from,
             " INNER JOIN manga ON chapter.manga = manga.id {join} JOIN mangauser ON manga.id = mangauser.manga AND mangauser.user_id = {user_id}"
-        );
+        ).is_ok());
     }
     from
 }

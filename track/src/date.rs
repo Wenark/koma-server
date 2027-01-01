@@ -129,7 +129,7 @@ fn parse_field(input: &[u8], position: &mut usize) -> Option<i128> {
         *position = start;
         return None;
     }
-    let digits = std::str::from_utf8(&input[digits_start..*position]).ok()?;
+    let digits = std::str::from_utf8(input.get(digits_start..*position)?).ok()?;
     let value: i128 = digits.parse().ok()?;
     Some(if negative { -value } else { value })
 }

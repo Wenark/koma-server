@@ -37,7 +37,7 @@ impl DynTransport for SilentTransport {
 
 async fn deps(name: &str) -> OpdsDeps {
     let dir = std::env::temp_dir().join(format!("suwayomi-opds-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let downloads_root = dir.join("downloads");
     OpdsDeps {

@@ -20,11 +20,19 @@ fn pref_urls(config: &ServerConfig) -> Vec<String> {
                     .into_iter()
                     .filter_map(|item| match item {
                         Value::String(url) => Some(url),
-                        _ => None,
+                        Value::Null
+                        | Value::Bool(_)
+                        | Value::Number(_)
+                        | Value::Array(_)
+                        | Value::Object(_) => None,
                     })
                     .collect(),
             ),
-            _ => None,
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Object(_) => None,
         })
         .unwrap_or_default()
 }
@@ -150,7 +158,7 @@ mod tests {
     fn scratch_dir(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("suwayomi-ext-sync-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::remove_test_dir(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -213,7 +221,7 @@ mod tests {
             pref_urls(&reloaded),
             vec![url_b.to_owned(), url_a.to_owned(), url_c.to_owned()]
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::remove_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -241,7 +249,7 @@ mod tests {
             .map(|store| store.index_url)
             .collect();
         assert_eq!(remaining, vec![url_keep.to_owned()]);
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::remove_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -272,6 +280,6 @@ mod tests {
             remaining,
             vec![url_listed.to_owned(), url_only_db.to_owned()]
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::remove_test_dir(&dir);
     }
 }

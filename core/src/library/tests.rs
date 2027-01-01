@@ -23,7 +23,7 @@ fn want<'a>(values: &'a BTreeMap<String, String>, key: &str) -> &'a str {
 async fn fresh(name: &str) -> Connection {
     let directory =
         std::env::temp_dir().join(format!("suwayomi-library-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+    crate::remove_test_dir(&directory);
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("database.db");
     let database = crate::db::open(path.to_str().unwrap()).await.unwrap();
@@ -583,7 +583,10 @@ async fn category_manga_list_matches_kotlin() {
     insert_chapters(&conn, manga_id, 10, true, 1, 1).await;
     let first = get_category_manga_list(&conn, 1, default_id).await.unwrap();
     assert_eq!(first.len().to_string(), want(&values, "list.default0.size"));
-    assert_eq!(shape_manga(&first[0]), want(&values, "list.default0.row"));
+    assert_eq!(
+        shape_manga(first.first().unwrap()),
+        want(&values, "list.default0.row")
+    );
 
     insert_chapters(&conn, manga_id, 10, false, 11, 1).await;
     let second = get_category_manga_list(&conn, 1, default_id).await.unwrap();
@@ -591,7 +594,10 @@ async fn category_manga_list_matches_kotlin() {
         second.len().to_string(),
         want(&values, "list.default1.size")
     );
-    assert_eq!(shape_manga(&second[0]), want(&values, "list.default1.row"));
+    assert_eq!(
+        shape_manga(second.first().unwrap()),
+        want(&values, "list.default1.row")
+    );
 
     let named = create_category(&conn, 1, "Old").await.unwrap();
     let empty = get_category_manga_list(&conn, 1, named).await.unwrap();
@@ -602,7 +608,7 @@ async fn category_manga_list_matches_kotlin() {
     let moved = get_category_manga_list(&conn, 1, named).await.unwrap();
     assert_eq!(moved.len().to_string(), want(&values, "list.named.size"));
     assert_eq!(
-        moved[0].unread_count.to_string(),
+        moved.first().unwrap().unread_count.to_string(),
         want(&values, "list.named.unread")
     );
     let default_list = get_category_manga_list(&conn, 1, default_id).await.unwrap();
@@ -623,17 +629,17 @@ async fn category_manga_list_matches_kotlin() {
     exec(
         &conn,
         "UPDATE chapteruser SET last_read_at = 999 WHERE chapter = ?",
-        (chapter_ids[5],),
+        (*chapter_ids.get(5).unwrap(),),
     )
     .await;
     let counted = get_category_manga_list(&conn, 1, named).await.unwrap();
     assert_eq!(
         format!(
             "{}/{}/{}/{}",
-            counted[0].unread_count,
-            counted[0].download_count,
-            counted[0].chapter_count,
-            optional(counted[0].last_read_at)
+            counted.first().unwrap().unread_count,
+            counted.first().unwrap().download_count,
+            counted.first().unwrap().chapter_count,
+            optional(counted.first().unwrap().last_read_at)
         ),
         want(&values, "list.counts")
     );
@@ -1162,10 +1168,13 @@ async fn uninitialized_mangas_by_ids_returns_only_requested_uninitialized_rows()
         mangas.iter().map(|manga| manga.id).collect::<Vec<_>>(),
         vec![first, second]
     );
-    assert_eq!(mangas[0].source_id.as_ref(), "7");
-    assert_eq!(mangas[0].genre.as_ref(), ["Action", "Drama"]);
-    assert_eq!(mangas[0].update_strategy, UpdateStrategy::OnlyFetchOnce);
-    assert!(!mangas[0].initialized);
+    assert_eq!(mangas.first().unwrap().source_id.as_ref(), "7");
+    assert_eq!(mangas.first().unwrap().genre.as_ref(), ["Action", "Drama"]);
+    assert_eq!(
+        mangas.first().unwrap().update_strategy,
+        UpdateStrategy::OnlyFetchOnce
+    );
+    assert!(!mangas.first().unwrap().initialized);
     assert_eq!(
         get_uninitialized_mangas_by_ids(&conn, user, &[999])
             .await

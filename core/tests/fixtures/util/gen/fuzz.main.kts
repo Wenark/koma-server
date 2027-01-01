@@ -64,7 +64,7 @@ fun main() {
     for (name in listOf("1", "a1", "0", "999999999999999999999999999999999999999", "1.5a", "1.a", "ch. 5", "vol1", "s1 x2 3", ".5", "-1", "1,5")) {
         cases.add(Triple("Manga", name, ChapterRecognition.parseChapterNumber("Manga", name, null)))
     }
-    println("pub const CHAPTER_CASES: &[(&str, &str, f64)] = &[")
+    println("pub(crate) const CHAPTER_CASES: &[(&str, &str, f64)] = &[")
     for ((title, name, value) in cases) {
         println("    (" + rustStr(title) + ", " + rustStr(name) + ", " + rustNum(value) + "),")
     }
@@ -82,14 +82,14 @@ fun main() {
         }
         sanCases.add(Triple(text, title, with(ChapterSanitizer) { text.sanitize(title) }))
     }
-    println("pub const SANITIZE_CASES: &[(&str, &str, &str)] = &[")
+    println("pub(crate) const SANITIZE_CASES: &[(&str, &str, &str)] = &[")
     for ((text, title, value) in sanCases) {
         println("    (" + rustStr(text) + ", " + rustStr(title) + ", " + rustStr(value) + "),")
     }
     println("];")
 
     val compareTokens = listOf("a", "A", "b", "Z", "z", "0", "1", "01", "10", "é", "É", "日", "😀", "İ", "ß", "ẞ", "-", ".", " ", "_", "9999999999999999999999", "Σ", "ς", "ǅ")
-    println("pub const COMPARE_CASES: &[(&str, &str, i32)] = &[")
+    println("pub(crate) const COMPARE_CASES: &[(&str, &str, i32)] = &[")
     repeat(200) {
         fun word(): String = (1 + random.nextInt(5)).let { n ->
             (0 until n).joinToString("") { compareTokens[random.nextInt(compareTokens.size)] }

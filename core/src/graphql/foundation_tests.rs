@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use crate::graphql::loaders::loader;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -486,31 +487,30 @@ async fn context_and_category_dataloader_work_with_turso() {
     .unwrap();
 
     let schema = Schema::build(ContextProbeQuery, EmptyMutation, EmptySubscription).finish();
-    let gql_ctx = GraphQLContext::new(
-        Arc::clone(&database),
-        UserType::Admin {
-            id: 1,
-            roles: vec![UserRole::Admin],
-        },
-    );
     let req = attach_request_data(
         Request::new("{ a: categoryName(id: 10) b: categoryName(id: 11) c: categoryName(id: 99) }"),
-        gql_ctx,
+        GraphQLContext::new(
+            Arc::clone(&database),
+            UserType::Admin {
+                id: 1,
+                roles: vec![UserRole::Admin],
+            },
+        ),
     );
     let resp = schema.execute(req).await;
     assert!(resp.errors.is_empty(), "{:?}", resp.errors);
     let data = resp.data.into_json().unwrap();
-    assert_eq!(data["a"], "Favorites");
-    assert!(data["b"].is_null());
-    assert!(data["c"].is_null());
+    assert_eq!(*data.get("a").unwrap(), "Favorites");
+    assert!(data.get("b").unwrap().is_null());
+    assert!(data.get("c").unwrap().is_null());
 
     let needs_resp = schema
         .execute("{ probeNeeds { totalCount pageInfo { hasNextPage } } }")
         .await;
     assert_eq!(needs_resp.errors.len(), 0);
     let needs_json = needs_resp.data.into_json().unwrap();
-    assert_eq!(needs_json["probeNeeds"]["totalCount"], 1);
-    assert_eq!(needs_json["probeNeeds"]["pageInfo"]["hasNextPage"], true);
+    needs_json.assert_at("/probeNeeds/totalCount", 1);
+    needs_json.assert_at("/probeNeeds/pageInfo/hasNextPage", true);
 }
 
 #[tokio::test]
@@ -536,11 +536,11 @@ async fn schema_builds_and_introspects() {
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     let json = response.data.into_json().unwrap();
-    assert_eq!(json["__schema"]["queryType"]["name"], "Query");
-    assert_eq!(json["__schema"]["mutationType"]["name"], "Mutation");
-    assert_eq!(json["__schema"]["subscriptionType"]["name"], "Subscription");
+    json.assert_at("/__schema/queryType/name", "Query");
+    json.assert_at("/__schema/mutationType/name", "Mutation");
+    json.assert_at("/__schema/subscriptionType/name", "Subscription");
     assert_ne!(
-        json["__schema"]["queryType"]["fields"]
+        json.at("/__schema/queryType/fields")
             .as_array()
             .map(Vec::len),
         Some(0)
@@ -559,8 +559,12 @@ fn like_to_glob_translates_h2_patterns() {
 
 #[tokio::test]
 async fn case_sensitive_like_respects_case() {
-    let db = turso::Builder::new_local(":memory:").build().await.unwrap();
-    let conn = db.connect().unwrap();
+    let conn = turso::Builder::new_local(":memory:")
+        .build()
+        .await
+        .unwrap()
+        .connect()
+        .unwrap();
     conn.execute("CREATE TABLE t (title TEXT)", ())
         .await
         .unwrap();
@@ -604,7 +608,13 @@ async fn schema_root_fields_match_kotlin_schema() {
         if root == "Query" {
             want.insert("resolveSourceUrl");
         }
-        let got: std::collections::BTreeSet<&str> = json["__schema"][key]["fields"]
+        let got: std::collections::BTreeSet<&str> = json
+            .get("__schema")
+            .unwrap()
+            .get(key)
+            .unwrap()
+            .get("fields")
+            .unwrap()
             .as_array()
             .unwrap()
             .iter()

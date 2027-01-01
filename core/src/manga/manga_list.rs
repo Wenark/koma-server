@@ -34,6 +34,7 @@ pub async fn get_manga_list(
             source.info().display_name
         )));
     };
+    drop(source);
     process_entries(conn, source_id, &mangas_page).await
 }
 

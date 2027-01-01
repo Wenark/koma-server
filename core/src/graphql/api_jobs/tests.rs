@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use std::sync::Arc;
 
 use crate::db::Database;
@@ -23,8 +24,6 @@ type TestSchema = Schema<JobsQuery, JobsMutation, JobsSubscription>;
 struct TestEnv {
     db: Arc<Database>,
     schema: TestSchema,
-    downloads: Arc<DownloadQueue>,
-    updater: Arc<Updater>,
     importer: Arc<BackupImporter>,
     storage: Arc<TemporaryFileStorage>,
     _temp_dir: std::path::PathBuf,
@@ -64,8 +63,8 @@ async fn setup_env() -> TestEnv {
         JobsMutation::default(),
         JobsSubscription::default(),
     )
-    .data(Arc::clone(&downloads))
-    .data(Arc::clone(&updater))
+    .data(downloads)
+    .data(updater)
     .data(Arc::clone(&importer))
     .data(Arc::clone(&storage))
     .finish();
@@ -73,8 +72,6 @@ async fn setup_env() -> TestEnv {
     TestEnv {
         db: database,
         schema,
-        downloads,
-        updater,
         importer,
         storage,
         _temp_dir: temp_dir,
@@ -97,8 +94,10 @@ fn limited_user() -> UserType {
 }
 
 async fn exec(env: &TestEnv, user: UserType, query: &str) -> serde_json::Value {
-    let ctx = GraphQLContext::new(Arc::clone(&env.db), user);
-    let req = attach_request_data(Request::new(query), ctx);
+    let req = attach_request_data(
+        Request::new(query),
+        GraphQLContext::new(Arc::clone(&env.db), user),
+    );
     let resp = env.schema.execute(req).await;
     serde_json::to_value(&resp).unwrap()
 }
@@ -158,12 +157,13 @@ async fn download_query_and_auth() {
         "{ downloadStatus { state queue { position } } }",
     )
     .await;
-    assert_eq!(res["errors"], serde_json::Value::Null);
-    assert_eq!(res["data"]["downloadStatus"]["state"], "STOPPED");
-    assert_eq!(res["data"]["downloadStatus"]["queue"], json!([]));
+    res.assert_no_errors();
+    res.assert_at("/data/downloadStatus/state", "STOPPED");
+    res.assert_at("/data/downloadStatus/queue", json!([]));
 
     let unauth = exec(&env, UserType::Visitor, "{ downloadStatus { state } }").await;
-    assert_eq!(unauth["errors"][0]["message"], "Unauthorized");
+    drop(env);
+    unauth.assert_at("/errors/0/message", "Unauthorized");
 }
 
 #[tokio::test]
@@ -177,7 +177,7 @@ async fn download_mutations_full_lifecycle() {
         r"mutation { enqueueChapterDownload(input: { id: 102 }) { downloadStatus { state } } }",
     )
     .await;
-    assert_eq!(forbidden["errors"][0]["message"], "Forbidden");
+    forbidden.assert_at("/errors/0/message", "Forbidden");
 
     let enq1 = exec(
         &env,
@@ -185,13 +185,10 @@ async fn download_mutations_full_lifecycle() {
         r#"mutation { enqueueChapterDownload(input: { clientMutationId: "m1", id: 102 }) { clientMutationId downloadStatus { state queue { position } } } }"#,
     )
     .await;
-    assert_eq!(enq1["errors"], serde_json::Value::Null);
+    enq1.assert_no_errors();
+    enq1.assert_at("/data/enqueueChapterDownload/clientMutationId", "m1");
     assert_eq!(
-        enq1["data"]["enqueueChapterDownload"]["clientMutationId"],
-        "m1"
-    );
-    assert_eq!(
-        enq1["data"]["enqueueChapterDownload"]["downloadStatus"]["queue"]
+        enq1.at("/data/enqueueChapterDownload/downloadStatus/queue")
             .as_array()
             .unwrap()
             .len(),
@@ -204,14 +201,11 @@ async fn download_mutations_full_lifecycle() {
         r#"mutation { dequeueChapterDownload(input: { clientMutationId: "m2", id: 102 }) { clientMutationId downloadStatus { queue { position } } } }"#,
     )
     .await;
-    assert_eq!(deq1["errors"], serde_json::Value::Null);
-    assert_eq!(
-        deq1["data"]["dequeueChapterDownload"]["clientMutationId"],
-        "m2"
-    );
-    assert_eq!(
-        deq1["data"]["dequeueChapterDownload"]["downloadStatus"]["queue"],
-        json!([])
+    deq1.assert_no_errors();
+    deq1.assert_at("/data/dequeueChapterDownload/clientMutationId", "m2");
+    deq1.assert_at(
+        "/data/dequeueChapterDownload/downloadStatus/queue",
+        json!([]),
     );
 
     let enq_many = exec(
@@ -220,9 +214,10 @@ async fn download_mutations_full_lifecycle() {
         r#"mutation { enqueueChapterDownloads(input: { clientMutationId: "m3", ids: [102] }) { clientMutationId downloadStatus { queue { position } } } }"#,
     )
     .await;
-    assert_eq!(enq_many["errors"], serde_json::Value::Null);
+    enq_many.assert_no_errors();
     assert_eq!(
-        enq_many["data"]["enqueueChapterDownloads"]["downloadStatus"]["queue"]
+        enq_many
+            .at("/data/enqueueChapterDownloads/downloadStatus/queue")
             .as_array()
             .unwrap()
             .len(),
@@ -235,7 +230,7 @@ async fn download_mutations_full_lifecycle() {
         r#"mutation { reorderChapterDownload(input: { clientMutationId: "r1", chapterId: 102, to: 0 }) { clientMutationId downloadStatus { queue { position } } } }"#,
     )
     .await;
-    assert_eq!(reorder1["errors"], serde_json::Value::Null);
+    reorder1.assert_no_errors();
 
     let reorder_missing = exec(
         &env,
@@ -243,7 +238,7 @@ async fn download_mutations_full_lifecycle() {
         r"mutation { reorderChapterDownload(input: { chapterId: 999, to: 0 }) { downloadStatus { state } } }",
     )
     .await;
-    assert_eq!(reorder_missing["errors"], serde_json::Value::Null);
+    reorder_missing.assert_no_errors();
 
     let reorder_negative = exec(
         &env,
@@ -251,10 +246,7 @@ async fn download_mutations_full_lifecycle() {
         r"mutation { reorderChapterDownload(input: { chapterId: 102, to: -1 }) { downloadStatus { state } } }",
     )
     .await;
-    assert_eq!(
-        reorder_negative["errors"][0]["message"],
-        "'to' must be over or equal to 0"
-    );
+    reorder_negative.assert_at("/errors/0/message", "'to' must be over or equal to 0");
 
     let reorder_many = exec(
         &env,
@@ -262,7 +254,7 @@ async fn download_mutations_full_lifecycle() {
         r#"mutation { reorderChapterDownloads(input: { clientMutationId: "r2", reorders: [{ chapterId: 102, to: 0 }] }) { clientMutationId downloadStatus { queue { position } } } }"#,
     )
     .await;
-    assert_eq!(reorder_many["errors"], serde_json::Value::Null);
+    reorder_many.assert_no_errors();
 
     let deq_many = exec(
         &env,
@@ -270,7 +262,8 @@ async fn download_mutations_full_lifecycle() {
         r#"mutation { dequeueChapterDownloads(input: { clientMutationId: "m4", ids: [102] }) { clientMutationId downloadStatus { queue { position } } } }"#,
     )
     .await;
-    assert_eq!(deq_many["errors"], serde_json::Value::Null);
+    drop(env);
+    deq_many.assert_no_errors();
 }
 
 #[tokio::test]
@@ -284,7 +277,7 @@ async fn download_control_mutations() {
         r#"mutation { startDownloader(input: { clientMutationId: "s1" }) { clientMutationId downloadStatus { state } } }"#,
     )
     .await;
-    assert_eq!(start["errors"], serde_json::Value::Null);
+    start.assert_no_errors();
 
     let stop = exec(
         &env,
@@ -292,11 +285,8 @@ async fn download_control_mutations() {
         r#"mutation { stopDownloader(input: { clientMutationId: "s2" }) { clientMutationId downloadStatus { state } } }"#,
     )
     .await;
-    assert_eq!(stop["errors"], serde_json::Value::Null);
-    assert_eq!(
-        stop["data"]["stopDownloader"]["downloadStatus"]["state"],
-        "STOPPED"
-    );
+    stop.assert_no_errors();
+    stop.assert_at("/data/stopDownloader/downloadStatus/state", "STOPPED");
 
     let clear = exec(
         &env,
@@ -304,11 +294,8 @@ async fn download_control_mutations() {
         r#"mutation { clearDownloader(input: { clientMutationId: "s3" }) { clientMutationId downloadStatus { state queue { position } } } }"#,
     )
     .await;
-    assert_eq!(clear["errors"], serde_json::Value::Null);
-    assert_eq!(
-        clear["data"]["clearDownloader"]["downloadStatus"]["queue"],
-        json!([])
-    );
+    clear.assert_no_errors();
+    clear.assert_at("/data/clearDownloader/downloadStatus/queue", json!([]));
 
     let del_one = exec(
         &env,
@@ -316,15 +303,9 @@ async fn download_control_mutations() {
         r#"mutation { deleteDownloadedChapter(input: { clientMutationId: "d1", id: 101 }) { clientMutationId chapters { id isDownloaded } } }"#,
     )
     .await;
-    assert_eq!(del_one["errors"], serde_json::Value::Null);
-    assert_eq!(
-        del_one["data"]["deleteDownloadedChapter"]["chapters"]["id"],
-        101
-    );
-    assert_eq!(
-        del_one["data"]["deleteDownloadedChapter"]["chapters"]["isDownloaded"],
-        false
-    );
+    del_one.assert_no_errors();
+    del_one.assert_at("/data/deleteDownloadedChapter/chapters/id", 101);
+    del_one.assert_at("/data/deleteDownloadedChapter/chapters/isDownloaded", false);
 
     let del_missing = exec(
         &env,
@@ -332,7 +313,12 @@ async fn download_control_mutations() {
         r"mutation { deleteDownloadedChapter(input: { id: 9999 }) { chapters { id } } }",
     )
     .await;
-    assert!(del_missing["errors"].is_array());
+    assert!(
+        del_missing
+            .get("errors")
+            .unwrap_or(&serde_json::Value::Null)
+            .is_array()
+    );
 
     let del_bulk = exec(
         &env,
@@ -340,9 +326,11 @@ async fn download_control_mutations() {
         r#"mutation { deleteDownloadedChapters(input: { clientMutationId: "d2", ids: [101, 102] }) { clientMutationId chapters { id } } }"#,
     )
     .await;
-    assert_eq!(del_bulk["errors"], serde_json::Value::Null);
+    drop(env);
+    del_bulk.assert_no_errors();
     assert_eq!(
-        del_bulk["data"]["deleteDownloadedChapters"]["chapters"]
+        del_bulk
+            .at("/data/deleteDownloadedChapters/chapters")
             .as_array()
             .unwrap()
             .len(),
@@ -354,31 +342,30 @@ async fn download_control_mutations() {
 async fn download_subscriptions_emit_initial_and_updates() {
     let env = setup_env().await;
 
-    let ctx1 = GraphQLContext::new(Arc::clone(&env.db), admin_user());
     let req1 = attach_request_data(
         Request::new("subscription { downloadChanged { state } }"),
-        ctx1,
+        GraphQLContext::new(Arc::clone(&env.db), admin_user()),
     );
     let mut stream1 = env.schema.execute_stream(req1);
     let first1 = stream1.next().await.unwrap();
     let v1 = serde_json::to_value(&first1).unwrap();
-    assert_eq!(v1["data"]["downloadChanged"]["state"], "STOPPED");
+    v1.assert_at("/data/downloadChanged/state", "STOPPED");
 
-    let ctx2 = GraphQLContext::new(Arc::clone(&env.db), admin_user());
     let req2 = attach_request_data(
         Request::new(
             "subscription { downloadStatusChanged(input: { maxUpdates: 10 }) { state initial { position } omittedUpdates } }",
         ),
-        ctx2,
+        GraphQLContext::new(Arc::clone(&env.db), admin_user()),
     );
     let mut stream2 = env.schema.execute_stream(req2);
     let first2 = stream2.next().await.unwrap();
+    drop(stream2);
+    drop(stream1);
+    drop(env);
     let v2 = serde_json::to_value(&first2).unwrap();
-    assert_eq!(v2["data"]["downloadStatusChanged"]["state"], "STOPPED");
-    assert_eq!(v2["data"]["downloadStatusChanged"]["initial"], json!([]));
-    assert_eq!(v2["data"]["downloadStatusChanged"]["omittedUpdates"], false);
-
-    let _ = env.downloads.status();
+    v2.assert_at("/data/downloadStatusChanged/state", "STOPPED");
+    v2.assert_at("/data/downloadStatusChanged/initial", json!([]));
+    v2.assert_at("/data/downloadStatusChanged/omittedUpdates", false);
 }
 
 #[tokio::test]
@@ -386,8 +373,8 @@ async fn update_queries_mutations_and_subscriptions() {
     let env = setup_env().await;
 
     let status = exec(&env, admin_user(), "{ updateStatus { isRunning } }").await;
-    assert_eq!(status["errors"], serde_json::Value::Null);
-    assert_eq!(status["data"]["updateStatus"]["isRunning"], false);
+    status.assert_no_errors();
+    status.assert_at("/data/updateStatus/isRunning", false);
 
     let lib_status = exec(
         &env,
@@ -395,15 +382,12 @@ async fn update_queries_mutations_and_subscriptions() {
         "{ libraryUpdateStatus { jobsInfo { isRunning totalJobs } } }",
     )
     .await;
-    assert_eq!(lib_status["errors"], serde_json::Value::Null);
-    assert_eq!(
-        lib_status["data"]["libraryUpdateStatus"]["jobsInfo"]["totalJobs"],
-        0
-    );
+    lib_status.assert_no_errors();
+    lib_status.assert_at("/data/libraryUpdateStatus/jobsInfo/totalJobs", 0);
 
     let ts = exec(&env, admin_user(), "{ lastUpdateTimestamp { timestamp } }").await;
-    assert_eq!(ts["errors"], serde_json::Value::Null);
-    assert_eq!(ts["data"]["lastUpdateTimestamp"]["timestamp"], "0");
+    ts.assert_no_errors();
+    ts.assert_at("/data/lastUpdateTimestamp/timestamp", "0");
 
     let unauth = exec(
         &env,
@@ -411,7 +395,7 @@ async fn update_queries_mutations_and_subscriptions() {
         "{ lastUpdateTimestamp { timestamp } }",
     )
     .await;
-    assert_eq!(unauth["errors"][0]["message"], "Unauthorized");
+    unauth.assert_at("/errors/0/message", "Unauthorized");
 
     let upd_lib = exec(
         &env,
@@ -419,8 +403,8 @@ async fn update_queries_mutations_and_subscriptions() {
         r#"mutation { updateLibrary(input: { clientMutationId: "u1", categories: null }) { clientMutationId updateStatus { jobsInfo { isRunning } } } }"#,
     )
     .await;
-    assert_eq!(upd_lib["errors"], serde_json::Value::Null);
-    assert_eq!(upd_lib["data"]["updateLibrary"]["clientMutationId"], "u1");
+    upd_lib.assert_no_errors();
+    upd_lib.assert_at("/data/updateLibrary/clientMutationId", "u1");
 
     let upd_manga = exec(
         &env,
@@ -428,7 +412,7 @@ async fn update_queries_mutations_and_subscriptions() {
         r#"mutation { updateLibraryManga(input: { clientMutationId: "u2" }) { clientMutationId updateStatus { isRunning } } }"#,
     )
     .await;
-    assert_eq!(upd_manga["errors"], serde_json::Value::Null);
+    upd_manga.assert_no_errors();
 
     let upd_cat = exec(
         &env,
@@ -436,7 +420,7 @@ async fn update_queries_mutations_and_subscriptions() {
         r#"mutation { updateCategoryManga(input: { clientMutationId: "u3", categories: [0] }) { clientMutationId updateStatus { isRunning } } }"#,
     )
     .await;
-    assert_eq!(upd_cat["errors"], serde_json::Value::Null);
+    upd_cat.assert_no_errors();
 
     let stop = exec(
         &env,
@@ -444,37 +428,30 @@ async fn update_queries_mutations_and_subscriptions() {
         r#"mutation { updateStop(input: { clientMutationId: "u4" }) { clientMutationId } }"#,
     )
     .await;
-    assert_eq!(stop["errors"], serde_json::Value::Null);
-    assert_eq!(stop["data"]["updateStop"]["clientMutationId"], "u4");
+    stop.assert_no_errors();
+    stop.assert_at("/data/updateStop/clientMutationId", "u4");
 
-    let ctx1 = GraphQLContext::new(Arc::clone(&env.db), admin_user());
     let req1 = attach_request_data(
         Request::new("subscription { updateStatusChanged { isRunning } }"),
-        ctx1,
+        GraphQLContext::new(Arc::clone(&env.db), admin_user()),
     );
     let mut stream1 = env.schema.execute_stream(req1);
     let first1 = serde_json::to_value(stream1.next().await.unwrap()).unwrap();
-    assert_eq!(first1["data"]["updateStatusChanged"]["isRunning"], false);
+    first1.assert_at("/data/updateStatusChanged/isRunning", false);
 
-    let ctx2 = GraphQLContext::new(Arc::clone(&env.db), admin_user());
     let req2 = attach_request_data(
         Request::new(
             "subscription { libraryUpdateStatusChanged(input: { maxUpdates: 5 }) { jobsInfo { isRunning } omittedUpdates } }",
         ),
-        ctx2,
+        GraphQLContext::new(Arc::clone(&env.db), admin_user()),
     );
     let mut stream2 = env.schema.execute_stream(req2);
     let first2 = serde_json::to_value(stream2.next().await.unwrap()).unwrap();
-    assert_eq!(
-        first2["data"]["libraryUpdateStatusChanged"]["jobsInfo"]["isRunning"],
-        false
-    );
-    assert_eq!(
-        first2["data"]["libraryUpdateStatusChanged"]["omittedUpdates"],
-        false
-    );
-
-    let _ = env.updater.status();
+    drop(stream2);
+    drop(stream1);
+    drop(env);
+    first2.assert_at("/data/libraryUpdateStatusChanged/jobsInfo/isRunning", false);
+    first2.assert_at("/data/libraryUpdateStatusChanged/omittedUpdates", false);
 }
 
 fn make_upload_request(query: &str, bytes: &[u8]) -> Request {
@@ -490,6 +467,14 @@ fn make_upload_request(query: &str, bytes: &[u8]) -> Request {
     req
 }
 
+async fn execute_upload(env: &TestEnv, request: Request) -> serde_json::Value {
+    let request = attach_request_data(
+        request,
+        GraphQLContext::new(Arc::clone(&env.db), admin_user()),
+    );
+    serde_json::to_value(env.schema.execute(request).await).unwrap()
+}
+
 async fn poll_restore_until_done(env: &TestEnv, restore_id: &str) -> String {
     for _ in 0..250 {
         let status_res = exec(
@@ -500,8 +485,9 @@ async fn poll_restore_until_done(env: &TestEnv, restore_id: &str) -> String {
             ),
         )
         .await;
-        assert_eq!(status_res["errors"], serde_json::Value::Null);
-        let state = status_res["data"]["restoreStatus"]["state"]
+        status_res.assert_no_errors();
+        let state = status_res
+            .at("/data/restoreStatus/state")
             .as_str()
             .unwrap()
             .to_owned();
@@ -523,9 +509,9 @@ async fn backup_queries_and_mutations() {
         r#"mutation { createBackup(input: { clientMutationId: "b1", flags: { includeCategories: true } }) { clientMutationId url } }"#,
     )
     .await;
-    assert_eq!(create_res["errors"], serde_json::Value::Null);
-    assert_eq!(create_res["data"]["createBackup"]["clientMutationId"], "b1");
-    let url = create_res["data"]["createBackup"]["url"].as_str().unwrap();
+    create_res.assert_no_errors();
+    create_res.assert_at("/data/createBackup/clientMutationId", "b1");
+    let url = create_res.at("/data/createBackup/url").as_str().unwrap();
     assert!(url.starts_with("/api/graphql/files/backup/"));
     let token = url.strip_prefix("/api/graphql/files/backup/").unwrap();
     assert!(env.storage.retrieve_file(token).is_some());
@@ -540,7 +526,8 @@ async fn backup_queries_and_mutations() {
         r"mutation { createBackup(input: { includeServerSettings: true }) { url } }",
     )
     .await;
-    assert_eq!(create_no_settings["errors"], serde_json::Value::Null);
+    drop(env);
+    create_no_settings.assert_no_errors();
 }
 
 #[tokio::test]
@@ -568,7 +555,7 @@ async fn backup_validation_and_restore() {
         ))
         .await;
     assert_eq!(
-        rejected.errors[0].message,
+        rejected.errors.first().unwrap().message,
         "The Upload type is only allowed to be defined on a mutation"
     );
 
@@ -577,54 +564,45 @@ async fn backup_validation_and_restore() {
         &backup_bytes,
     ));
     assert!(val_req.query.starts_with("mutation VALIDATE_BACKUP"));
-    let val_ctx = GraphQLContext::new(Arc::clone(&env.db), admin_user());
-    let val_resp = serde_json::to_value(
-        env.schema
-            .execute(attach_request_data(val_req, val_ctx))
-            .await,
-    )
-    .unwrap();
-    assert_eq!(val_resp["errors"], serde_json::Value::Null);
-    assert!(val_resp["data"]["validateBackup"]["missingSources"].is_array());
-    assert!(val_resp["data"]["validateBackup"]["missingTrackers"].is_array());
+    let val_resp = execute_upload(&env, val_req).await;
+    val_resp.assert_no_errors();
+    assert!(
+        val_resp
+            .at("/data/validateBackup/missingSources")
+            .is_array()
+    );
+    assert!(
+        val_resp
+            .at("/data/validateBackup/missingTrackers")
+            .is_array()
+    );
 
     let bad_val_req = crate::graphql::http::promote_upload_query(make_upload_request(
         "query($file: Upload!) { validateBackup(input: { backup: $file }) { missingSources { id } } }",
         b"not-a-gzip-backup",
     ));
-    let bad_val_ctx = GraphQLContext::new(Arc::clone(&env.db), admin_user());
-    let bad_val_resp = serde_json::to_value(
-        env.schema
-            .execute(attach_request_data(bad_val_req, bad_val_ctx))
-            .await,
-    )
-    .unwrap();
-    assert!(bad_val_resp["errors"].is_array());
+    let bad_val_resp = execute_upload(&env, bad_val_req).await;
+    assert!(
+        bad_val_resp
+            .get("errors")
+            .unwrap_or(&serde_json::Value::Null)
+            .is_array()
+    );
 
     let restore_req = make_upload_request(
         r#"mutation($file: Upload!) { restoreBackup(input: { clientMutationId: "rb1", backup: $file }) { clientMutationId id status { state totalManga mangaProgress } } }"#,
         &backup_bytes,
     );
-    let restore_ctx = GraphQLContext::new(Arc::clone(&env.db), admin_user());
-    let restore_resp = serde_json::to_value(
-        env.schema
-            .execute(attach_request_data(restore_req, restore_ctx))
-            .await,
-    )
-    .unwrap();
-    assert_eq!(restore_resp["errors"], serde_json::Value::Null);
-    assert_eq!(
-        restore_resp["data"]["restoreBackup"]["clientMutationId"],
-        "rb1"
-    );
-    let initial_state = restore_resp["data"]["restoreBackup"]["status"]["state"]
+    let restore_resp = execute_upload(&env, restore_req).await;
+    restore_resp.assert_no_errors();
+    restore_resp.assert_at("/data/restoreBackup/clientMutationId", "rb1");
+    let initial_state = restore_resp
+        .at("/data/restoreBackup/status/state")
         .as_str()
         .unwrap();
     assert_ne!(initial_state, "IDLE");
     assert_ne!(initial_state, "FAILURE");
-    let restore_id = restore_resp["data"]["restoreBackup"]["id"]
-        .as_str()
-        .unwrap();
+    let restore_id = restore_resp.at("/data/restoreBackup/id").as_str().unwrap();
 
     assert_eq!(poll_restore_until_done(&env, restore_id).await, "SUCCESS");
 
@@ -634,13 +612,11 @@ async fn backup_validation_and_restore() {
         r#"{ restoreStatus(id: "nonexistent") { state } }"#,
     )
     .await;
-    assert_eq!(missing_status["errors"], serde_json::Value::Null);
-    assert_eq!(
-        missing_status["data"]["restoreStatus"],
-        serde_json::Value::Null
-    );
+    missing_status.assert_no_errors();
+    missing_status.assert_at("/data/restoreStatus", serde_json::Value::Null);
 
-    let _ = env.importer.get_restore_state(restore_id);
+    assert!(env.importer.get_restore_state("nonexistent").is_none());
+    drop(env);
 }
 
 #[tokio::test]
@@ -671,29 +647,17 @@ async fn restore_backup_runs_async_and_reaches_success() {
         r#"mutation($file: Upload!) { restoreBackup(input: { clientMutationId: "async1", backup: $file }) { clientMutationId id status { state totalManga mangaProgress } } }"#,
         &backup_bytes,
     );
-    let restore_resp = serde_json::to_value(
-        env.schema
-            .execute(attach_request_data(
-                restore_req,
-                GraphQLContext::new(Arc::clone(&env.db), admin_user()),
-            ))
-            .await,
-    )
-    .unwrap();
-    assert_eq!(restore_resp["errors"], serde_json::Value::Null);
-    assert_eq!(
-        restore_resp["data"]["restoreBackup"]["clientMutationId"],
-        "async1"
-    );
-    assert!(restore_resp["data"]["restoreBackup"]["status"].is_object());
-    let initial_state = restore_resp["data"]["restoreBackup"]["status"]["state"]
+    let restore_resp = execute_upload(&env, restore_req).await;
+    restore_resp.assert_no_errors();
+    restore_resp.assert_at("/data/restoreBackup/clientMutationId", "async1");
+    assert!(restore_resp.at("/data/restoreBackup/status").is_object());
+    let initial_state = restore_resp
+        .at("/data/restoreBackup/status/state")
         .as_str()
         .unwrap();
     assert_ne!(initial_state, "IDLE");
     assert_ne!(initial_state, "FAILURE");
-    let restore_id = restore_resp["data"]["restoreBackup"]["id"]
-        .as_str()
-        .unwrap();
+    let restore_id = restore_resp.at("/data/restoreBackup/id").as_str().unwrap();
 
     assert_eq!(poll_restore_until_done(&env, restore_id).await, "SUCCESS");
 
@@ -710,9 +674,7 @@ async fn restore_backup_runs_async_and_reaches_success() {
             .await,
     )
     .unwrap();
-    assert_eq!(bad_resp["errors"], serde_json::Value::Null);
-    assert_eq!(
-        bad_resp["data"]["restoreBackup"]["status"]["state"],
-        "FAILURE"
-    );
+    drop(env);
+    bad_resp.assert_no_errors();
+    bad_resp.assert_at("/data/restoreBackup/status/state", "FAILURE");
 }

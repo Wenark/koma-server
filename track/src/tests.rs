@@ -181,8 +181,8 @@ fn builds_anilist_requests_like_original() {
         .map(|body| body.expect("body").data)
         .collect();
     assert_eq!(actual, ANILIST_REQUEST_CASES);
-    assert_eq!(anilist::auth_url(), ANILIST_URLS[0]);
-    assert_eq!(anilist::manga_url(123_456), ANILIST_URLS[1]);
+    assert_eq!(anilist::auth_url(), *ANILIST_URLS.first().unwrap());
+    assert_eq!(anilist::manga_url(123_456), *ANILIST_URLS.get(1).unwrap());
 }
 
 #[test]
@@ -236,7 +236,7 @@ fn builds_kitsu_requests_like_original() {
         .body
         .expect("body")
         .data;
-    assert_eq!(login, KITSU_FORM_CASES[0]);
+    assert_eq!(login, *KITSU_FORM_CASES.first().unwrap());
 }
 #[test]
 fn parses_anilist_user_list_like_original() {
@@ -265,6 +265,6 @@ fn parses_kitsu_search_and_list_like_original() {
 fn parses_myanimelist_details_like_original() {
     for &(body, _offset, expected) in MAL_DETAILS_CASES {
         let parsed = super::myanimelist::parse_manga_details(body).expect("parse");
-        assert_eq!(canon_search(&parsed), expected[0]);
+        assert_eq!(canon_search(&parsed), *expected.first().unwrap());
     }
 }

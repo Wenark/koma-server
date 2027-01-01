@@ -100,7 +100,7 @@ pub fn clear_asset_cache() {
     }
 }
 
-pub async fn unmatched(
+pub(crate) async fn unmatched(
     State(deps): State<ServerDeps>,
     method: Method,
     headers: HeaderMap,
@@ -121,7 +121,7 @@ pub async fn unmatched(
 }
 
 #[must_use]
-pub fn not_found(method: &Method, path: &str, api: bool) -> Response {
+pub(crate) fn not_found(method: &Method, path: &str, api: bool) -> Response {
     if api {
         text(StatusCode::NOT_FOUND, "Not Found".to_owned())
     } else {

@@ -129,6 +129,7 @@ impl StateStore {
         if terminal {
             Self::evict_stale(&mut map, now);
         }
+        drop(map);
     }
 
     fn state(&self, id: &str) -> Option<BackupRestoreState> {
@@ -355,7 +356,9 @@ impl BackupImporter {
             None,
         )
         .await;
-        let _ = release.send(());
+        if release.send(()).is_err() {
+            eprintln!("import: reply receiver closed");
+        }
         result
     }
 
@@ -389,7 +392,9 @@ impl BackupImporter {
             None,
         )
         .await;
-        let _ = release.send(());
+        if release.send(()).is_err() {
+            eprintln!("import: reply receiver closed");
+        }
         result
     }
 }
@@ -426,8 +431,8 @@ async fn run_actor(
             }
             BackupCommand::AcquireTurn { permit_tx } => {
                 let (release_tx, release_rx) = oneshot::channel();
-                if permit_tx.send(release_tx).is_ok() {
-                    let _ = release_rx.await;
+                if permit_tx.send(release_tx).is_ok() && release_rx.await.is_err() {
+                    eprintln!("restore permit dropped");
                 }
             }
         }
@@ -436,8 +441,10 @@ async fn run_actor(
     while let Some(cmd) = rx.recv().await {
         if let BackupCommand::RestoreBytes(job) = cmd {
             states.update(&job.restore_id, BackupRestoreState::Failure);
-            if let Some(tx) = job.started_tx {
-                let _ = tx.send(BackupRestoreState::Failure);
+            if let Some(tx) = job.started_tx
+                && tx.send(BackupRestoreState::Failure).is_err()
+            {
+                eprintln!("restore status receiver closed");
             }
         }
     }
@@ -471,11 +478,15 @@ async fn execute_restore_bytes(
         .await
     } else {
         states.update(restore_id, BackupRestoreState::Failure);
-        if let Some(tx) = started_tx.take() {
-            let _ = tx.send(BackupRestoreState::Failure);
+        if let Some(tx) = started_tx.take()
+            && tx.send(BackupRestoreState::Failure).is_err()
+        {
+            eprintln!("restore status receiver closed");
         }
-        if options.sync_mode.is_sync() {
-            let _ = clear_syncing_flags(env.conn, options.user_id).await;
+        if options.sync_mode.is_sync()
+            && let Err(error) = clear_syncing_flags(env.conn, options.user_id).await
+        {
+            eprintln!("import: clear syncing flags failed: {error}");
         }
         ValidationResult::default()
     }
@@ -496,14 +507,21 @@ async fn run_restore(
             return Err(Error::Cancelled);
         }
         states.update(restore_id, state.clone());
-        if let Some(tx) = started_tx.take() {
-            let _ = tx.send(state);
+        if let Some(tx) = started_tx.take()
+            && tx.send(state).is_err()
+        {
+            eprintln!("restore status receiver closed");
         }
         Ok(())
     })
     .await;
-    if options.sync_mode.is_sync() {
-        let _ = clear_syncing_flags(conn, options.user_id).await;
+    let result = if options.sync_mode.is_sync() {
+        clear_syncing_flags(conn, options.user_id).await.and(result)
+    } else {
+        result
+    };
+    if let Err(error) = &result {
+        eprintln!("Backup restore {restore_id} failed: {error}");
     }
     if let Ok((_, errors)) = &result
         && !errors.is_empty()
@@ -519,14 +537,18 @@ async fn run_restore(
     {
         crate::db::maintain(conn).await;
         states.update(restore_id, BackupRestoreState::Success);
-        if let Some(tx) = started_tx.take() {
-            let _ = tx.send(BackupRestoreState::Success);
+        if let Some(tx) = started_tx.take()
+            && tx.send(BackupRestoreState::Success).is_err()
+        {
+            eprintln!("restore status receiver closed");
         }
         validation
     } else {
         states.update(restore_id, BackupRestoreState::Failure);
-        if let Some(tx) = started_tx.take() {
-            let _ = tx.send(BackupRestoreState::Failure);
+        if let Some(tx) = started_tx.take()
+            && tx.send(BackupRestoreState::Failure).is_err()
+        {
+            eprintln!("restore status receiver closed");
         }
         ValidationResult::default()
     }
@@ -588,7 +610,7 @@ pub async fn perform_restore(
     )
     .await;
     if sync_mode.is_sync() {
-        let _ = clear_syncing_flags(conn, user_id).await;
+        clear_syncing_flags(conn, user_id).await?;
     }
     result
 }

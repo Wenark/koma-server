@@ -43,6 +43,7 @@ impl PkceStore {
             verifier: verifier.clone(),
             created_at: now,
         });
+        drop(guard);
         Ok((state, verifier))
     }
 
@@ -83,16 +84,10 @@ fn prune_expired(attempts: &mut VecDeque<PkceAttempt>, now: Instant) {
 }
 
 fn generate_state() -> TrackResult<String> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|error| TrackError::io(format!("Failed to generate OAuth state: {error}")))?;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    Ok(out)
+    Ok(hex::encode(bytes))
 }
 
 #[cfg(test)]

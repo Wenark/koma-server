@@ -277,7 +277,7 @@ impl Source for FakeSource {
         value: PrefValue,
     ) -> std::result::Result<Vec<Preference>, SourceError> {
         let mut prefs = self.prefs.lock().unwrap();
-        match (&mut prefs[position], value) {
+        match (prefs.get_mut(position).unwrap(), value) {
             (Preference::SwitchPreference { current_value, .. }, PrefValue::Bool(v)) => {
                 *current_value = Some(v);
             }
@@ -352,22 +352,35 @@ async fn get_manga_list_popular_latest_and_errors() {
         .unwrap();
     assert!(popular.has_next_page);
     assert_eq!(popular.manga_list.len(), 2);
-    assert_eq!(popular.manga_list[0].title.as_ref(), "Manga One");
-    assert_eq!(popular.manga_list[0].genre.as_ref(), ["Action", "Comedy"]);
-    assert_eq!(popular.manga_list[0].status, MangaStatus::Ongoing);
+    assert_eq!(
+        popular.manga_list.first().unwrap().title.as_ref(),
+        "Manga One"
+    );
+    assert_eq!(
+        popular.manga_list.first().unwrap().genre.as_ref(),
+        ["Action", "Comedy"]
+    );
+    assert_eq!(
+        popular.manga_list.first().unwrap().status,
+        MangaStatus::Ongoing
+    );
 
     let latest = get_manga_list(&conn, &registry, 100, 1, false)
         .await
         .unwrap();
     assert!(!latest.has_next_page);
     assert_eq!(latest.manga_list.len(), 1);
-    assert_eq!(latest.manga_list[0].title.as_ref(), "Latest Manga");
+    assert_eq!(
+        latest.manga_list.first().unwrap().title.as_ref(),
+        "Latest Manga"
+    );
 
     let no_latest = Arc::new(FakeSource::new(101, false, false));
     registry.register(101, HostSource::test(no_latest));
     let err = get_manga_list(&conn, &registry, 101, 1, false)
         .await
         .unwrap_err();
+    drop(registry);
     assert!(matches!(err, Error::Unsupported(_)));
 }
 
@@ -385,7 +398,7 @@ async fn insert_or_update_skips_in_library_non_local_manga() {
     };
     let ids = insert_or_update(&conn, 200, &page1).await.unwrap();
     assert_eq!(ids.len(), 1);
-    let manga_id = ids[0];
+    let manga_id = *ids.first().unwrap();
 
     add_manga_to_library(&conn, user_id, manga_id)
         .await
@@ -407,6 +420,7 @@ async fn insert_or_update_skips_in_library_non_local_manga() {
         .await
         .unwrap();
     let loaded = get_manga(&conn, &registry, manga_id, false).await.unwrap();
+    drop(registry);
     assert_eq!(loaded.title.as_ref(), "Original");
 }
 
@@ -420,7 +434,7 @@ async fn get_manga_and_fetch_manga_update_database() {
     let list = get_manga_list(&conn, &registry, 300, 1, true)
         .await
         .unwrap();
-    let manga_id = list.manga_list[0].id;
+    let manga_id = list.manga_list.first().unwrap().id;
 
     let fetched = get_manga(&conn, &registry, manga_id, false).await.unwrap();
     assert!(fetched.fresh_data);
@@ -443,10 +457,12 @@ async fn get_manga_and_fetch_manga_update_database() {
     assert!(!cached.fresh_data);
 
     let missing = get_manga(&conn, &registry, 99999, false).await.unwrap_err();
+    drop(registry);
     assert!(matches!(missing, Error::NotFound(_)));
 
-    let empty_registry = SourceRegistry::new();
-    let none = fetch_manga(&conn, &empty_registry, manga_id).await.unwrap();
+    let none = fetch_manga(&conn, &SourceRegistry::new(), manga_id)
+        .await
+        .unwrap();
     assert!(none.is_none());
 }
 
@@ -460,7 +476,7 @@ async fn get_manga_full_latest_and_unread_chapters() {
     let list = get_manga_list(&conn, &registry, 400, 1, true)
         .await
         .unwrap();
-    let manga_id = list.manga_list[0].id;
+    let manga_id = list.manga_list.first().unwrap().id;
     conn.execute("UPDATE manga SET initialized = 1 WHERE id = ?", (manga_id,))
         .await
         .unwrap();
@@ -487,6 +503,7 @@ async fn get_manga_full_latest_and_unread_chapters() {
     let full = get_manga_full(&conn, &registry, user_id, manga_id, false)
         .await
         .unwrap();
+    drop(registry);
     assert_eq!(full.chapter_count, Some(3));
     assert_eq!(full.unread_count, Some(2));
     assert_eq!(full.download_count, Some(1));
@@ -497,8 +514,8 @@ async fn get_manga_full_latest_and_unread_chapters() {
 
     let unread = get_unread_chapters(&conn, user_id, manga_id).await.unwrap();
     assert_eq!(unread.len(), 2);
-    assert_eq!(unread[0].name, "Ch 3");
-    assert_eq!(unread[1].name, "Ch 2");
+    assert_eq!(unread.first().unwrap().name, "Ch 3");
+    assert_eq!(unread.get(1).unwrap().name, "Ch 2");
 }
 
 #[tokio::test]
@@ -512,7 +529,11 @@ async fn manga_meta_and_download_category_rules() {
         }],
         has_next_page: false,
     };
-    let manga_id = insert_or_update(&conn, 500, &page).await.unwrap()[0];
+    let manga_id = *insert_or_update(&conn, 500, &page)
+        .await
+        .unwrap()
+        .first()
+        .unwrap();
 
     modify_manga_meta(&conn, user_id, manga_id, "k1", "v1")
         .await
@@ -618,10 +639,16 @@ async fn search_and_filter_conversion_and_cache() {
         )
         .await
         .unwrap();
-    assert!(matches!(updated[2], Filter::Select { default: 1, .. }));
-    assert!(matches!(updated[4], Filter::CheckBox { default: true, .. }));
     assert!(matches!(
-        updated[5],
+        *updated.get(2).unwrap(),
+        Filter::Select { default: 1, .. }
+    ));
+    assert!(matches!(
+        *updated.get(4).unwrap(),
+        Filter::CheckBox { default: true, .. }
+    ));
+    assert!(matches!(
+        *updated.get(5).unwrap(),
         Filter::TriState {
             default: TriState::Exclude,
             ..
@@ -643,13 +670,17 @@ async fn search_and_filter_conversion_and_cache() {
     )
     .await
     .unwrap();
+    drop(registry);
     assert_eq!(res.manga_list.len(), 1);
-    assert_eq!(res.manga_list[0].title.as_ref(), "Found Manga");
+    assert_eq!(
+        res.manga_list.first().unwrap().title.as_ref(),
+        "Found Manga"
+    );
     let recorded = source.last_search.lock().unwrap().clone().unwrap();
     assert_eq!(recorded.0, 1);
     assert_eq!(recorded.1, "hero");
     assert_eq!(recorded.2.len(), 1);
-    assert_eq!(recorded.2[0].check_box_state, Some(false));
+    assert_eq!(recorded.2.first().unwrap().check_box_state, Some(false));
 
     let err = convert_filter_changes(
         &filters,
@@ -676,10 +707,13 @@ async fn source_list_preferences_and_meta() {
 
     let list = get_source_list(&conn, &registry).await.unwrap();
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].id, "700");
-    assert!(list[0].is_nsfw);
-    assert!(list[0].is_configurable);
-    assert_eq!(list[0].icon_url, "/api/v1/extension/icon/eu.kanade.test");
+    assert_eq!(list.first().unwrap().id, "700");
+    assert!(list.first().unwrap().is_nsfw);
+    assert!(list.first().unwrap().is_configurable);
+    assert_eq!(
+        list.first().unwrap().icon_url,
+        "/api/v1/extension/icon/eu.kanade.test"
+    );
 
     assert!(get_source(&conn, &registry, 700).await.unwrap().is_some());
     assert!(get_source(&conn, &registry, 701).await.unwrap().is_none());
@@ -691,7 +725,7 @@ async fn source_list_preferences_and_meta() {
         .await
         .unwrap();
     assert!(matches!(
-        updated[0],
+        *updated.first().unwrap(),
         Preference::SwitchPreference {
             current_value: Some(true),
             ..
@@ -702,7 +736,7 @@ async fn source_list_preferences_and_meta() {
         .await
         .unwrap();
     assert!(matches!(
-        unchanged[1],
+        *unchanged.get(1).unwrap(),
         Preference::EditTextPreference {
             current_value: Some(ref value),
             ..
@@ -712,8 +746,9 @@ async fn source_list_preferences_and_meta() {
     let multi = set_source_preference(&registry, 700, 2, r#"["en","ja"]"#)
         .await
         .unwrap();
+    drop(registry);
     assert!(matches!(
-        multi[2],
+        *multi.get(2).unwrap(),
         Preference::MultiSelectListPreference {
             current_value: Some(ref values),
             ..
@@ -726,7 +761,10 @@ async fn source_list_preferences_and_meta() {
     let maps = get_sources_meta_maps(&conn, user_id, &[700, 701])
         .await
         .unwrap();
-    assert_eq!(maps[&700].get("pin").map(String::as_str), Some("1"));
+    assert_eq!(
+        maps.get(&700).unwrap().get("pin").map(String::as_str),
+        Some("1")
+    );
     assert!(!maps.contains_key(&701));
 }
 
@@ -850,10 +888,22 @@ async fn modify_source_metas_batch_insert_and_update() {
     let maps = get_sources_meta_maps(&conn, user_id, &[710, 711])
         .await
         .unwrap();
-    assert_eq!(maps[&710].get("k1").map(String::as_str), Some("v1-updated"));
-    assert_eq!(maps[&710].get("k2").map(String::as_str), Some("v2"));
-    assert_eq!(maps[&710].get("k3").map(String::as_str), Some("v3"));
-    assert_eq!(maps[&711].get("k1").map(String::as_str), Some("x1"));
+    assert_eq!(
+        maps.get(&710).unwrap().get("k1").map(String::as_str),
+        Some("v1-updated")
+    );
+    assert_eq!(
+        maps.get(&710).unwrap().get("k2").map(String::as_str),
+        Some("v2")
+    );
+    assert_eq!(
+        maps.get(&710).unwrap().get("k3").map(String::as_str),
+        Some("v3")
+    );
+    assert_eq!(
+        maps.get(&711).unwrap().get("k1").map(String::as_str),
+        Some("x1")
+    );
 }
 
 #[tokio::test]
@@ -892,11 +942,12 @@ async fn filter_cache_cached_changes_accumulates_and_resets() {
 
     let changes = cache.cached_changes(610);
     assert_eq!(changes.len(), 2);
-    assert_eq!(changes[0].text_state.as_deref(), Some("Oda"));
-    assert_eq!(changes[1].check_box_state, Some(true));
+    assert_eq!(changes.first().unwrap().text_state.as_deref(), Some("Oda"));
+    assert_eq!(changes.get(1).unwrap().check_box_state, Some(true));
     assert_eq!(cache.cached_changes(611), Vec::<FilterChange>::new());
 
     cache.get_filter_list(&registry, 610, true).await.unwrap();
+    drop(registry);
     assert_eq!(cache.cached_changes(610), Vec::<FilterChange>::new());
 }
 
@@ -927,7 +978,10 @@ async fn source_search_happy_and_unregistered_error() {
     .unwrap();
     assert!(!page.has_next_page);
     assert_eq!(page.manga_list.len(), 1);
-    assert_eq!(page.manga_list[0].title.as_ref(), "Found Manga");
+    assert_eq!(
+        page.manga_list.first().unwrap().title.as_ref(),
+        "Found Manga"
+    );
 
     let recorded = source.last_search.lock().unwrap().clone().unwrap();
     assert_eq!(recorded, (2, "ninja".to_owned(), vec![filter]));
@@ -935,6 +989,7 @@ async fn source_search_happy_and_unregistered_error() {
     let err = source_search(&conn, &registry, 9999, "ninja", 1, &[])
         .await
         .unwrap_err();
+    drop(registry);
     assert!(matches!(err, Error::Source(_)));
 }
 
@@ -990,21 +1045,27 @@ fn apply_filter_changes_updates_all_types() {
     ];
     apply_filter_changes(&mut filters, &changes).unwrap();
 
-    assert!(matches!(filters[2], Filter::Select { default: 1, .. }));
     assert!(matches!(
-        filters[3],
+        *filters.get(2).unwrap(),
+        Filter::Select { default: 1, .. }
+    ));
+    assert!(matches!(
+        *filters.get(3).unwrap(),
         Filter::Text { ref default, .. } if default == "Araki"
     ));
-    assert!(matches!(filters[4], Filter::CheckBox { default: true, .. }));
     assert!(matches!(
-        filters[5],
+        *filters.get(4).unwrap(),
+        Filter::CheckBox { default: true, .. }
+    ));
+    assert!(matches!(
+        *filters.get(5).unwrap(),
         Filter::TriState {
             default: TriState::Include,
             ..
         }
     ));
     assert!(matches!(
-        filters[6],
+        *filters.get(6).unwrap(),
         Filter::Sort {
             default: Some(SortSelection {
                 index: 1,
@@ -1014,9 +1075,9 @@ fn apply_filter_changes_updates_all_types() {
         }
     ));
     assert!(matches!(
-        filters[7],
+        *filters.get(7).unwrap(),
         Filter::Group { ref filters, .. }
-            if matches!(filters[0], Filter::CheckBox { default: true, .. })
+            if matches!(*filters.first().unwrap(), Filter::CheckBox { default: true, .. })
     ));
 }
 
@@ -1084,9 +1145,9 @@ async fn process_entries_inserts_updates_and_handles_empty_page() {
     let res1 = process_entries(&conn, 800, &page1).await.unwrap();
     assert!(res1.has_next_page);
     assert_eq!(res1.manga_list.len(), 1);
-    assert_eq!(res1.manga_list[0].title.as_ref(), "First");
-    assert!(!res1.manga_list[0].fresh_data);
-    let manga_id = res1.manga_list[0].id;
+    assert_eq!(res1.manga_list.first().unwrap().title.as_ref(), "First");
+    assert!(!res1.manga_list.first().unwrap().fresh_data);
+    let manga_id = res1.manga_list.first().unwrap().id;
 
     let page2 = MangasPage {
         mangas: vec![SManga {
@@ -1098,9 +1159,12 @@ async fn process_entries_inserts_updates_and_handles_empty_page() {
     };
     let res2 = process_entries(&conn, 800, &page2).await.unwrap();
     assert!(!res2.has_next_page);
-    assert_eq!(res2.manga_list[0].id, manga_id);
-    assert_eq!(res2.manga_list[0].title.as_ref(), "Updated");
-    assert_eq!(res2.manga_list[0].author.as_deref(), Some("Auth"));
+    assert_eq!(res2.manga_list.first().unwrap().id, manga_id);
+    assert_eq!(res2.manga_list.first().unwrap().title.as_ref(), "Updated");
+    assert_eq!(
+        res2.manga_list.first().unwrap().author.as_deref(),
+        Some("Auth")
+    );
 }
 
 #[tokio::test]
@@ -1115,7 +1179,11 @@ async fn fetch_manga_and_chapters_returns_ordered_chapters_and_not_found() {
         }],
         has_next_page: false,
     };
-    let manga_id = insert_or_update(&conn, 810, &page).await.unwrap()[0];
+    let manga_id = *insert_or_update(&conn, 810, &page)
+        .await
+        .unwrap()
+        .first()
+        .unwrap();
     conn.execute(
         "INSERT INTO chapter (url, name, source_order, manga, chapter_number) \
          VALUES ('/c/1', 'Ch 1', 1, ?1, 1.0), ('/c/2', 'Ch 2', 2, ?1, 2.0)",
@@ -1129,12 +1197,13 @@ async fn fetch_manga_and_chapters_returns_ordered_chapters_and_not_found() {
         .unwrap();
     assert_eq!(update.manga.title.as_deref(), Some("Manga One Renamed"));
     assert_eq!(update.chapters.len(), 2);
-    assert_eq!(update.chapters[0].name, "Ch 2");
-    assert_eq!(update.chapters[1].name, "Ch 1");
+    assert_eq!(update.chapters.first().unwrap().name, "Ch 2");
+    assert_eq!(update.chapters.get(1).unwrap().name, "Ch 1");
 
     let err = fetch_manga_and_chapters(&conn, 99999, &source, true, false)
         .await
         .unwrap_err();
+    drop(source);
     assert!(matches!(err, Error::NotFound(_)));
 }
 
@@ -1152,7 +1221,11 @@ async fn update_manga_details_merges_fields_and_not_found() {
         }],
         has_next_page: false,
     };
-    let manga_id = insert_or_update(&conn, 820, &page).await.unwrap()[0];
+    let manga_id = *insert_or_update(&conn, 820, &page)
+        .await
+        .unwrap()
+        .first()
+        .unwrap();
 
     let partial = SManga {
         url: "/manga/one".to_owned(),
@@ -1171,6 +1244,7 @@ async fn update_manga_details_merges_fields_and_not_found() {
 
     let registry = SourceRegistry::new();
     let loaded = get_manga(&conn, &registry, manga_id, false).await.unwrap();
+    drop(registry);
     assert!(loaded.initialized);
     assert_eq!(loaded.title.as_ref(), "Keep Title");
     assert_eq!(loaded.author.as_deref(), Some("Keep Author"));
@@ -1184,6 +1258,7 @@ async fn update_manga_details_merges_fields_and_not_found() {
     let err = update_manga_details(&conn, 99999, &source, &partial)
         .await
         .unwrap_err();
+    drop(source);
     assert!(matches!(err, Error::NotFound(_)));
 }
 
@@ -1212,18 +1287,21 @@ async fn modify_mangas_metas_batch_insert_and_update() {
 
     let mut batch1 = HashMap::new();
     batch1.insert(
-        ids[0],
+        *ids.first().unwrap(),
         HashMap::from([
             ("a".to_owned(), "1".to_owned()),
             ("b".to_owned(), "2".to_owned()),
         ]),
     );
-    batch1.insert(ids[1], HashMap::from([("a".to_owned(), "x".to_owned())]));
+    batch1.insert(
+        *ids.get(1).unwrap(),
+        HashMap::from([("a".to_owned(), "x".to_owned())]),
+    );
     modify_mangas_metas(&conn, user_id, &batch1).await.unwrap();
 
     let mut batch2 = HashMap::new();
     batch2.insert(
-        ids[0],
+        *ids.first().unwrap(),
         HashMap::from([
             ("a".to_owned(), "1-new".to_owned()),
             ("c".to_owned(), "3".to_owned()),
@@ -1231,8 +1309,12 @@ async fn modify_mangas_metas_batch_insert_and_update() {
     );
     modify_mangas_metas(&conn, user_id, &batch2).await.unwrap();
 
-    let m0 = get_manga_meta_map(&conn, user_id, ids[0]).await.unwrap();
-    let m1 = get_manga_meta_map(&conn, user_id, ids[1]).await.unwrap();
+    let m0 = get_manga_meta_map(&conn, user_id, *ids.first().unwrap())
+        .await
+        .unwrap();
+    let m1 = get_manga_meta_map(&conn, user_id, *ids.get(1).unwrap())
+        .await
+        .unwrap();
     assert_eq!(m0.get("a").map(String::as_str), Some("1-new"));
     assert_eq!(m0.get("b").map(String::as_str), Some("2"));
     assert_eq!(m0.get("c").map(String::as_str), Some("3"));

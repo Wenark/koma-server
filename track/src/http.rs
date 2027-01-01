@@ -204,7 +204,7 @@ fn percent_encode(out: &mut String, input: &str, keep: impl Fn(u8) -> bool, spac
         } else if byte == b' ' {
             out.push_str(space);
         } else {
-            let _ = write!(out, "%{byte:02X}");
+            assert!(write!(out, "%{byte:02X}").is_ok());
         }
     }
 }

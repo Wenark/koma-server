@@ -68,8 +68,9 @@ impl State {
         for id in self.sessions.drain(..) {
             if let Ok(slot) = self.table.get_mut(&Handle::new_borrow(id))
                 && let Some(session) = slot.take()
+                && let Err(error) = session.close().await
             {
-                let _ = session.close().await;
+                eprintln!("wasm_v4: close failed: {error}");
             }
         }
         leaked
@@ -242,7 +243,9 @@ impl wit::HostSession for State {
         let id = handle.rep();
         if let Some(session) = self.table.delete(handle)? {
             self.sessions.retain(|rep| *rep != id);
-            let _ = session.close().await;
+            if let Err(error) = session.close().await {
+                eprintln!("wasm_v4: close failed: {error}");
+            }
         }
         Ok(())
     }

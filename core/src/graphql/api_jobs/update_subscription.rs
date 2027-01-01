@@ -30,8 +30,7 @@ impl UpdateSubscription {
         ctx: &Context<'_>,
     ) -> Result<impl Stream<Item = UpdateStatus>> {
         std::future::ready(()).await;
-        let updater = Arc::clone(ctx.data::<Arc<Updater>>()?);
-        let (initial, rx) = updater.subscribe_status();
+        let (initial, rx) = ctx.data::<Arc<Updater>>()?.subscribe_status();
         Ok(stream::unfold(
             (Some(UpdateStatus::from(initial.as_ref())), rx),
             |(initial, mut rx)| async move {

@@ -78,19 +78,19 @@ TimeZone.setDefault(TimeZone.getTimeZone("GMT+09:00"))
 val offset = 32400
 
 val sb = StringBuilder()
-sb.append("pub const USER_LIST_CASES: &[(&str, i32, &[&str])] = &[\n")
+sb.append("pub(crate) const USER_LIST_CASES: &[(&str, i32, &[&str])] = &[\n")
 sb.append("    (\"").append(esc(userJson)).append("\", ").append(offset).append(", &[\n")
 val userTracks = json.decodeFromString<ALUserListMangaQueryResult>(userJson).data.page.mediaList.map { it.toALUserManga().toTrack() }
 for (t in userTracks) sb.append("        \"").append(canonTrack(t)).append("\",\n")
 sb.append("    ]),\n];\n\n")
 
-sb.append("pub const KITSU_ALGOLIA_CASES: &[(&str, i32, &[&str])] = &[\n")
+sb.append("pub(crate) const KITSU_ALGOLIA_CASES: &[(&str, i32, &[&str])] = &[\n")
 sb.append("    (\"").append(esc(algoliaJson)).append("\", ").append(offset).append(", &[\n")
 val algolia = json.decodeFromString<KitsuAlgoliaSearchResult>(algoliaJson).hits.filter { it.subtype != "novel" }.map { it.toTrack() }
 for (t in algolia) sb.append("        \"").append(canonSearch(t)).append("\",\n")
 sb.append("    ]),\n];\n\n")
 
-sb.append("pub const KITSU_LIST_CASES: &[(&str, i32, &[&str])] = &[\n")
+sb.append("pub(crate) const KITSU_LIST_CASES: &[(&str, i32, &[&str])] = &[\n")
 sb.append("    (\"").append(esc(kitsuListJson)).append("\", ").append(offset).append(", &[\n")
 val listTrack = json.decodeFromString<KitsuListSearchResult>(kitsuListJson).firstToTrack()
 sb.append("        \"").append(canonTrack(listTrack)).append("\",\n")
@@ -108,7 +108,7 @@ val malTrack = TrackSearch.create(1).apply {
     publishing_type = "man"
     start_date = "2020-01-02"
 }
-sb.append("pub const MAL_DETAILS_CASES: &[(&str, i32, &[&str])] = &[\n")
+sb.append("pub(crate) const MAL_DETAILS_CASES: &[(&str, i32, &[&str])] = &[\n")
 sb.append("    (\"").append(esc(malDetailsJson)).append("\", ").append(offset).append(", &[\n")
 sb.append("        \"").append(canonSearch(malTrack)).append("\",\n")
 sb.append("    ]),\n];\n")

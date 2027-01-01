@@ -213,7 +213,7 @@ mod tests {
         let decoded = from_wit_filters(&wit_list).unwrap();
         assert_eq!(decoded.len(), 5);
         assert_eq!(
-            decoded[4],
+            *decoded.get(4).unwrap(),
             Filter::Group {
                 name: "Outer".to_owned(),
                 filters: vec![
@@ -275,11 +275,17 @@ mod tests {
         };
         let wit_change = to_wit_filter_change(&nested);
         assert_eq!(wit_change.steps.len(), 2);
-        assert_eq!(wit_change.steps[0].position, 4);
-        assert_eq!(wit_change.steps[1].position, 1);
-        assert_eq!(wit_change.steps[1].tri_state, Some(wit::TriState::Include));
+        assert_eq!(wit_change.steps.first().unwrap().position, 4);
+        assert_eq!(wit_change.steps.get(1).unwrap().position, 1);
         assert_eq!(
-            wit_change.steps[1]
+            wit_change.steps.get(1).unwrap().tri_state,
+            Some(wit::TriState::Include)
+        );
+        assert_eq!(
+            wit_change
+                .steps
+                .get(1)
+                .unwrap()
                 .sort_state
                 .map(|s| (s.index, s.ascending)),
             Some((2, true))
@@ -356,12 +362,24 @@ mod tests {
         ];
         let decoded: Vec<Preference> = prefs.into_iter().map(from_wit_preference).collect();
         assert_eq!(decoded.len(), 5);
-        assert!(matches!(decoded[0], Preference::SwitchPreference { .. }));
-        assert!(matches!(decoded[1], Preference::CheckBoxPreference { .. }));
-        assert!(matches!(decoded[2], Preference::EditTextPreference { .. }));
-        assert!(matches!(decoded[3], Preference::ListPreference { .. }));
         assert!(matches!(
-            decoded[4],
+            *decoded.first().unwrap(),
+            Preference::SwitchPreference { .. }
+        ));
+        assert!(matches!(
+            *decoded.get(1).unwrap(),
+            Preference::CheckBoxPreference { .. }
+        ));
+        assert!(matches!(
+            *decoded.get(2).unwrap(),
+            Preference::EditTextPreference { .. }
+        ));
+        assert!(matches!(
+            *decoded.get(3).unwrap(),
+            Preference::ListPreference { .. }
+        ));
+        assert!(matches!(
+            *decoded.get(4).unwrap(),
             Preference::MultiSelectListPreference { .. }
         ));
     }
@@ -399,7 +417,7 @@ mod tests {
             }],
         });
         assert_eq!(manifest.sources.len(), 1);
-        assert_eq!(manifest.sources[0].id, 99);
+        assert_eq!(manifest.sources.first().unwrap().id, 99);
 
         let (manga_url, chapter_urls) = from_wit_urls(wit::Urls {
             manga_url: Some("https://m".to_owned()),

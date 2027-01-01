@@ -10,7 +10,7 @@ use crate::config::ServerConfig;
 use crate::user::jwt::{AuthMode, session_valid};
 use crate::webui;
 
-pub struct GateInput<'a> {
+pub(crate) struct GateInput<'a> {
     pub method: &'a Method,
     pub path: &'a str,
     pub query: Option<&'a str>,
@@ -21,13 +21,13 @@ pub struct GateInput<'a> {
     pub is_ws: bool,
 }
 
-pub enum Gate {
+pub(crate) enum Gate {
     Continue(Vec<String>),
     Respond(Response),
 }
 
 #[must_use]
-pub fn is_api(subpath: &str, path: &str) -> bool {
+pub(crate) fn is_api(subpath: &str, path: &str) -> bool {
     if !webui::is_defined(subpath) {
         return path.starts_with("/api/");
     }
@@ -35,7 +35,7 @@ pub fn is_api(subpath: &str, path: &str) -> bool {
 }
 
 #[must_use]
-pub fn basic_valid(config: &ServerConfig, headers: &HeaderMap) -> bool {
+pub(crate) fn basic_valid(config: &ServerConfig, headers: &HeaderMap) -> bool {
     basic_credentials(headers)
         .is_some_and(|(user, password)| credentials_match(config, &user, &password))
 }
@@ -77,7 +77,7 @@ pub(super) fn credentials_match(config: &ServerConfig, user: &str, password: &st
         && config.with_str("authPassword", |expected| expected == password) == Some(true)
 }
 
-pub fn before_matched(deps: &ServerDeps, session: &Session, input: &GateInput<'_>) -> Gate {
+pub(crate) fn before_matched(deps: &ServerDeps, session: &Session, input: &GateInput<'_>) -> Gate {
     if input.is_ws {
         if input.path == "/api/v1/webview" {
             return Gate::Continue(Vec::new());

@@ -67,7 +67,7 @@ struct TempFolder {
 
 impl Drop for TempFolder {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        crate::util::fs::report_cleanup(std::fs::remove_dir_all(&self.path));
     }
 }
 
@@ -208,12 +208,12 @@ fn remove_paths(paths: Vec<PathBuf>) {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
             for path in paths {
-                let _ = tokio::fs::remove_file(path).await;
+                crate::util::fs::report_cleanup(tokio::fs::remove_file(path).await);
             }
         });
     } else {
         for path in paths {
-            let _ = std::fs::remove_file(path);
+            crate::util::fs::report_cleanup(std::fs::remove_file(path));
         }
     }
 }
@@ -280,7 +280,7 @@ impl TempFileGuard {
 
     async fn cleanup(mut self) {
         for path in std::mem::take(&mut self.paths) {
-            let _ = tokio::fs::remove_file(path).await;
+            crate::util::fs::report_cleanup(tokio::fs::remove_file(path).await);
         }
     }
 }
@@ -288,7 +288,7 @@ impl TempFileGuard {
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         for path in &self.paths {
-            let _ = std::fs::remove_file(path);
+            crate::util::fs::report_cleanup(std::fs::remove_file(path));
         }
     }
 }
@@ -477,9 +477,7 @@ where
     let (batch_request, file_guard) = if is_multipart {
         match parse_multipart_request(request, &uploads, &state.file_storage).await {
             Ok(parsed) => parsed,
-            Err(status) => {
-                return (status, [(CONTENT_TYPE, "text/plain")], "bad multipart").into_response();
-            }
+            Err(response) => return response,
         }
     } else if is_form {
         match parse_form_request(request).await {
@@ -596,7 +594,14 @@ async fn parse_json_request(request: axum::extract::Request) -> Result<BatchRequ
                 server_error()
             }
         })?;
-    serde_json::from_slice::<BatchRequest>(&bytes).map_err(|_| server_error())
+    match serde_json::from_slice::<BatchRequest>(&bytes) {
+        Ok(batch) => Ok(batch),
+        Err(error) => {
+            let mut response = server_error();
+            response.extensions_mut().insert(Arc::new(error));
+            Err(response)
+        }
+    }
 }
 
 fn server_error() -> Response {
@@ -621,7 +626,7 @@ async fn parse_form_request(request: axum::extract::Request) -> Result<BatchRequ
                 StatusCode::BAD_REQUEST.into_response()
             }
         })?;
-    let raw = std::str::from_utf8(&bytes).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    let raw = std::str::from_utf8(&bytes).map_err(bad_form_request)?;
     let operations = raw
         .split('&')
         .filter_map(|pair| pair.split_once('='))
@@ -637,8 +642,13 @@ async fn parse_form_request(request: axum::extract::Request) -> Result<BatchRequ
             )
                 .into_response()
         })?;
-    serde_json::from_str::<BatchRequest>(&operations)
-        .map_err(|_| StatusCode::BAD_REQUEST.into_response())
+    serde_json::from_str::<BatchRequest>(&operations).map_err(bad_form_request)
+}
+
+fn bad_form_request(error: impl std::error::Error + Send + Sync + 'static) -> Response {
+    let mut response = StatusCode::BAD_REQUEST.into_response();
+    response.extensions_mut().insert(Arc::new(error));
+    response
 }
 
 fn decode_form_component(input: &str) -> String {
@@ -661,13 +671,32 @@ struct ParsedMultipart {
     parts: HashMap<String, UploadedPart>,
 }
 
+fn bad_multipart(status: StatusCode) -> Response {
+    (status, [(CONTENT_TYPE, "text/plain")], "bad multipart").into_response()
+}
+
+fn multipart_failure(status: StatusCode, error: impl Send + Sync + 'static) -> Response {
+    let mut response = bad_multipart(status);
+    response.extensions_mut().insert(Arc::new(error));
+    response
+}
+
+fn multipart_error(error: impl std::error::Error + Send + Sync + 'static) -> Response {
+    multipart_failure(StatusCode::BAD_REQUEST, error)
+}
+
+fn upload_io_error(error: std::io::Error) -> Response {
+    eprintln!("GraphQL upload failed: {error}");
+    multipart_failure(StatusCode::INTERNAL_SERVER_ERROR, error)
+}
+
 async fn spool_upload_field(
     mut field: axum::extract::multipart::Field<'_>,
     name: &str,
     file_storage: &TemporaryFileStorage,
     guard: &mut TempFileGuard,
     total_bytes: &mut usize,
-) -> Result<UploadedPart, StatusCode> {
+) -> Result<UploadedPart, Response> {
     let filename = field
         .file_name()
         .map_or_else(|| name.to_owned(), str::to_owned);
@@ -677,22 +706,18 @@ async fn spool_upload_field(
         .join(format!("upload-{}", Uuid::new_v4()));
     let mut file = tokio::fs::File::create(&temp_path)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(upload_io_error)?;
     guard.paths.push(temp_path.clone());
     let mut data = Vec::new();
-    while let Some(chunk) = field.chunk().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+    while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
         *total_bytes = total_bytes.saturating_add(chunk.len());
         if *total_bytes > MAX_MULTIPART_BODY_BYTES {
-            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            return Err(bad_multipart(StatusCode::PAYLOAD_TOO_LARGE));
         }
-        file.write_all(&chunk)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        file.write_all(&chunk).await.map_err(upload_io_error)?;
         data.extend_from_slice(&chunk);
     }
-    file.flush()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    file.flush().await.map_err(upload_io_error)?;
     Ok(UploadedPart {
         filename,
         content_type,
@@ -705,7 +730,7 @@ async fn read_multipart_parts(
     mut multipart: Multipart,
     file_storage: &TemporaryFileStorage,
     guard: &mut TempFileGuard,
-) -> Result<ParsedMultipart, StatusCode> {
+) -> Result<ParsedMultipart, Response> {
     let mut parsed = ParsedMultipart {
         operations: None,
         map_raw: None,
@@ -713,19 +738,15 @@ async fn read_multipart_parts(
     };
     let mut total_bytes: usize = 0;
 
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|_| StatusCode::BAD_REQUEST)?
-    {
+    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
         let Some(name) = field.name().map(str::to_owned) else {
             continue;
         };
         if name == "operations" || name == "map" {
-            let text = field.text().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            let text = field.text().await.map_err(multipart_error)?;
             total_bytes = total_bytes.saturating_add(text.len());
             if total_bytes > MAX_MULTIPART_BODY_BYTES {
-                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                return Err(bad_multipart(StatusCode::PAYLOAD_TOO_LARGE));
             }
             if name == "operations" {
                 parsed.operations = Some(text);
@@ -746,40 +767,40 @@ async fn parse_multipart_request(
     request: axum::extract::Request,
     uploads: &UploadStore,
     file_storage: &TemporaryFileStorage,
-) -> Result<(BatchRequest, TempFileGuard), StatusCode> {
+) -> Result<(BatchRequest, TempFileGuard), Response> {
     if content_length_exceeds(request.headers(), MAX_MULTIPART_BODY_BYTES) {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        return Err(bad_multipart(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let upload_permit = Arc::clone(&file_storage.upload_permits)
         .acquire_owned()
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        .map_err(|error| multipart_failure(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let multipart = Multipart::from_request(request, &())
         .await
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
+        .map_err(multipart_error)?;
     let mut guard = TempFileGuard {
         paths: Vec::new(),
         _upload_permit: Some(upload_permit),
     };
     let parsed = match read_multipart_parts(multipart, file_storage, &mut guard).await {
         Ok(parsed) => parsed,
-        Err(status) => {
+        Err(response) => {
             guard.cleanup().await;
-            return Err(status);
+            return Err(response);
         }
     };
     let Some(ops_str) = parsed.operations else {
         guard.cleanup().await;
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(bad_multipart(StatusCode::BAD_REQUEST));
     };
     let Ok(mut batch) = serde_json::from_str::<BatchRequest>(&ops_str) else {
         guard.cleanup().await;
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(bad_multipart(StatusCode::BAD_REQUEST));
     };
     let map: HashMap<String, Vec<String>> = if let Some(raw) = parsed.map_raw {
         let Ok(parsed_map) = serde_json::from_str(&raw) else {
             guard.cleanup().await;
-            return Err(StatusCode::BAD_REQUEST);
+            return Err(bad_multipart(StatusCode::BAD_REQUEST));
         };
         parsed_map
     } else {
@@ -790,7 +811,10 @@ async fn parse_multipart_request(
         let Some(part) = parsed.parts.get(&key) else {
             continue;
         };
-        let _ = uploads.insert(key.clone(), part.path.clone());
+        if let Err(error) = uploads.insert(key, part.path.clone()) {
+            guard.cleanup().await;
+            return Err(multipart_failure(StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
         for var_path in var_paths {
             let upload_value = UploadValue {
                 filename: part.filename.clone(),

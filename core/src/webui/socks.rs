@@ -14,17 +14,15 @@ fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut output = Vec::with_capacity(bytes.len());
     let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%'
-            && index + 2 < bytes.len()
-            && let (Some(high), Some(low)) =
-                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+    while let Some(&byte) = bytes.get(index) {
+        if let Some([b'%', high, low, ..]) = bytes.get(index..)
+            && let (Some(high), Some(low)) = (hex_value(*high), hex_value(*low))
         {
             output.push(high * 16 + low);
             index += 3;
             continue;
         }
-        output.push(bytes[index]);
+        output.push(byte);
         index += 1;
     }
     String::from_utf8_lossy(&output).into_owned()
@@ -81,7 +79,7 @@ fn canonical_host(host: &str) -> Result<String, Error> {
     let ascii = if host.is_ascii() {
         host.to_ascii_lowercase()
     } else {
-        idna::domain_to_ascii(&host).map_err(|_| Error::InvalidSocksHost)?
+        idna::domain_to_ascii(&host).or(Err(Error::InvalidSocksHost))?
     };
     if ascii.is_empty() || has_invalid_ascii_codes(&ascii) || has_invalid_label_lengths(&ascii) {
         return Err(Error::InvalidSocksHost);
@@ -103,10 +101,9 @@ pub fn build_socks_proxy_url(
         5 => "socks5",
         other => return Err(Error::UnsupportedSocksVersion(other)),
     };
-    let port_number = numeric::parse_int(port.trim()).map_err(|_| Error::InvalidSocksPort)?;
-    if !(1..=65535).contains(&port_number) {
+    let Ok(port_number @ 1..=65535) = numeric::parse_int(port.trim()) else {
         return Err(Error::InvalidSocksPort);
-    }
+    };
     let canonical = canonical_host(host.trim())?;
     let formatted = if canonical.contains(':') {
         format!("[{canonical}]")

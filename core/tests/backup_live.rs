@@ -1,6 +1,6 @@
-use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
+use tokio::fs;
 
 use suwayomi_core::backup::{BackupFlags, SyncRestoreMode, create_backup, decode, perform_restore};
 use suwayomi_core::db::{connect, open};
@@ -8,12 +8,14 @@ use uuid::Uuid;
 
 #[cfg(test)]
 async fn run_live_backup(label: &str, path: &Path) -> Duration {
-    let bytes = fs::read(path).expect("read backup file");
+    let bytes = fs::read(path).await.expect("read backup file");
     let backup = decode(&bytes).expect("decode backup");
 
     let temp_dir =
         std::env::temp_dir().join(format!("suwa-backup-live-{label}-{}", Uuid::new_v4()));
-    fs::create_dir_all(&temp_dir).expect("create temp dir");
+    fs::create_dir_all(&temp_dir)
+        .await
+        .expect("create temp dir");
     let db_path = temp_dir.join("suwayomi.db");
     let db_path_str = db_path.to_str().expect("utf8 db path");
 
@@ -76,7 +78,7 @@ async fn run_live_backup(label: &str, path: &Path) -> Duration {
 
     drop(conn);
     drop(db);
-    let _ = fs::remove_dir_all(&temp_dir);
+    fs::remove_dir_all(&temp_dir).await.unwrap();
 
     assert_eq!(
         exported.backup_manga.len(),

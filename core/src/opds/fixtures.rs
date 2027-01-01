@@ -12,8 +12,8 @@ pub(crate) fn to_hex(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::new();
     for byte in value.bytes() {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        out.push(char::from(*HEX.get(usize::from(byte >> 4)).unwrap()));
+        out.push(char::from(*HEX.get(usize::from(byte & 0x0f)).unwrap()));
     }
     out
 }

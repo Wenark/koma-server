@@ -286,15 +286,10 @@ pub fn parse_reading_date(value: &str, offset_seconds: i32) -> TrackResult<i64> 
     {
         return Err(TrackError::message(format!("Invalid date: {value}")));
     }
-    let year: i64 = year_str
-        .parse()
-        .map_err(|_| TrackError::message(format!("Invalid date: {value}")))?;
-    let month: i64 = month_str
-        .parse()
-        .map_err(|_| TrackError::message(format!("Invalid date: {value}")))?;
-    let day: i64 = day_str
-        .parse()
-        .map_err(|_| TrackError::message(format!("Invalid date: {value}")))?;
+    let (Ok(year), Ok(month), Ok(day)) = (year_str.parse(), month_str.parse(), day_str.parse())
+    else {
+        return Err(TrackError::message(format!("Invalid date: {value}")));
+    };
     date::strict_date_to_epoch_millis(Some(year), Some(month), Some(day), offset_seconds)
         .ok_or_else(|| TrackError::message(format!("Invalid date: {value}")))
 }
@@ -521,10 +516,10 @@ fn round_half_up_2(value: f64) -> f64 {
         return if negative { -0.0 } else { 0.0 };
     }
     let cut = usize::try_from(cut_pos).unwrap_or(0);
-    if cut >= digits.len() {
+    let Some(&next) = digits.get(cut) else {
         return value;
-    }
-    let round_up = digits[cut] >= 5;
+    };
+    let round_up = next >= 5;
     digits.truncate(cut);
     if round_up {
         let mut carry = 1u8;
@@ -557,11 +552,12 @@ fn round_half_up_2(value: f64) -> f64 {
         }
     } else {
         let split = digits.len() - 2;
-        for d in &digits[..split] {
+        let (whole, fraction) = digits.split_at(split);
+        for d in whole {
             out.push(char::from(b'0' + *d));
         }
         out.push('.');
-        for d in &digits[split..] {
+        for d in fraction {
             out.push(char::from(b'0' + *d));
         }
     }
@@ -668,11 +664,9 @@ pub fn build_library_track(
     track.remote_id = remote_id;
     track.title = additional_data.choose_best_title();
     track.status = user_data.status()?;
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "Kotlin converts Long rating directly via toDouble()"
-    )]
-    let score = user_data.rating.map_or(0.0, |rating| rating as f64);
+    let score = user_data.rating.map_or(0.0, |rating| {
+        num_traits::ToPrimitive::to_f64(&rating).unwrap_or(f64::NAN)
+    });
     track.score = score;
     track.started_reading_date = match user_data.start_date.as_deref() {
         Some(raw) => parse_reading_date(raw, offset_seconds)?,
@@ -716,9 +710,13 @@ impl MangaBaka {
         Ok(format!("{}&state={state}", authorize_url(&verifier)))
     }
 
-    fn login_mutex(&self, user_id: i32) -> &tokio::sync::Mutex<()> {
-        let stripe = (user_id.unsigned_abs() as usize) % LOGIN_LOCK_STRIPES;
-        &self.login_mutexes[stripe]
+    fn login_mutex(&self, user_id: i32) -> TrackResult<&tokio::sync::Mutex<()>> {
+        let stripe = usize::try_from(user_id.unsigned_abs()).map_err(|error| {
+            TrackError::message(format!("user ID exceeds address space: {error}"))
+        })? % LOGIN_LOCK_STRIPES;
+        self.login_mutexes
+            .get(stripe)
+            .ok_or_else(|| TrackError::message("invalid login stripe"))
     }
 
     pub fn load_oauth(&self, user_id: i32) -> Option<MangaBakaOAuth> {
@@ -896,7 +894,7 @@ impl MangaBaka {
         auth_code: &str,
         state: Option<&str>,
     ) -> TrackResult<()> {
-        let _guard = self.login_mutex(user_id).lock().await;
+        let _guard = self.login_mutex(user_id)?.lock().await;
         if self
             .login_codes
             .lock()
@@ -1223,8 +1221,8 @@ mod tests {
         let tracker = make_tracker();
         let default_scores = tracker.score_list(1).unwrap();
         assert_eq!(default_scores.len(), 101);
-        assert_eq!(default_scores[0], "0");
-        assert_eq!(default_scores[100], "100");
+        assert_eq!(*default_scores.first().unwrap(), "0");
+        assert_eq!(*default_scores.get(100).unwrap(), "100");
         assert_eq!(
             tracker.index_to_score(1, 42).unwrap().to_bits(),
             42.0_f64.to_bits()
@@ -1244,9 +1242,9 @@ mod tests {
                 .set_score_type(1, TRACKER_ID, step_name);
             let scores = tracker.score_list(1).unwrap();
             assert_eq!(scores.len(), expected_len);
-            assert_eq!(scores[0], "0");
-            assert_eq!(scores[1], second_val);
-            assert_eq!(scores[expected_len - 1], "100");
+            assert_eq!(*scores.first().unwrap(), "0");
+            assert_eq!(*scores.get(1).unwrap(), second_val);
+            assert_eq!(*scores.get(expected_len - 1).unwrap(), "100");
         }
 
         let mut track = Track::create(TRACKER_ID);
@@ -1404,7 +1402,7 @@ mod tests {
         }"#;
         let results = parse_search_result(TRACKER_ID, search_json).unwrap();
         assert_eq!(results.len(), 1);
-        let first = &results[0];
+        let first = results.first().unwrap();
         assert_eq!(first.remote_id, 123);
         assert_eq!(first.title.as_ref(), "My Manga");
         assert_eq!(first.summary.as_ref(), "Great manga");
@@ -1470,8 +1468,8 @@ mod tests {
         let add_req = add_lib_manga_request(&track, 0, 0).unwrap();
         assert_eq!(add_req.method, HttpMethod::Post);
         let add_val: Value = serde_json::from_str(&add_req.body.unwrap().data).unwrap();
-        assert_eq!(add_val["state"], "reading");
-        assert_eq!(add_val["is_private"], true);
+        assert_eq!(*add_val.get("state").unwrap(), "reading");
+        assert_eq!(*add_val.get("is_private").unwrap(), true);
         assert!(add_val.get("progress_chapter").is_none());
         assert!(add_val.get("rating").is_none());
         assert!(add_val.get("start_date").is_none());
@@ -1480,12 +1478,12 @@ mod tests {
         let upd_req = update_lib_manga_request(&track, 0, 0).unwrap();
         assert_eq!(upd_req.method, HttpMethod::Put);
         let upd_val: Value = serde_json::from_str(&upd_req.body.unwrap().data).unwrap();
-        assert_eq!(upd_val["state"], "reading");
-        assert_eq!(upd_val["is_private"], true);
-        assert!(upd_val["progress_chapter"].is_null());
-        assert!(upd_val["rating"].is_null());
-        assert!(upd_val["start_date"].is_null());
-        assert!(upd_val["finish_date"].is_null());
+        assert_eq!(*upd_val.get("state").unwrap(), "reading");
+        assert_eq!(*upd_val.get("is_private").unwrap(), true);
+        assert!(upd_val.get("progress_chapter").unwrap().is_null());
+        assert!(upd_val.get("rating").unwrap().is_null());
+        assert!(upd_val.get("start_date").unwrap().is_null());
+        assert!(upd_val.get("finish_date").unwrap().is_null());
 
         track.last_chapter_read = 5.5;
         track.score = 150.0;
@@ -1493,10 +1491,10 @@ mod tests {
         track.finished_reading_date = 1_715_817_600_000;
         let upd_full = update_lib_manga_request(&track, 0, 0).unwrap();
         let full_val: Value = serde_json::from_str(&upd_full.body.unwrap().data).unwrap();
-        assert_eq!(full_val["progress_chapter"], 5.5);
-        assert_eq!(full_val["rating"], 100);
-        assert_eq!(full_val["start_date"], "2024-05-15");
-        assert_eq!(full_val["finish_date"], "2024-05-16");
+        assert_eq!(*full_val.get("progress_chapter").unwrap(), 5.5);
+        assert_eq!(*full_val.get("rating").unwrap(), 100);
+        assert_eq!(*full_val.get("start_date").unwrap(), "2024-05-15");
+        assert_eq!(*full_val.get("finish_date").unwrap(), "2024-05-16");
     }
 
     #[test]

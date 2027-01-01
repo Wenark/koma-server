@@ -299,7 +299,7 @@ mod tests {
         let wasm = b"\0asm demo".to_vec();
         let mut doc: serde_json::Value =
             serde_json::from_slice(&index(&key, 1, PKG, &install::sha256_hex(&wasm))).unwrap();
-        doc["extensionList"]["extensions"][0]["sources"] = serde_json::Value::Array(
+        *doc.pointer_mut("/extensionList/extensions/0/sources").unwrap() = serde_json::Value::Array(
             store_sources
                 .iter()
                 .map(|id| json!({"name": format!("Src{id}"), "language": "en", "id": id, "homeUrl": "https://demo.example"}))
@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(row.get::<String>(1).unwrap(), "");
         assert_eq!(row.get::<i64>(2).unwrap(), 1);
 
-        let _ = std::fs::remove_dir_all(&fx.root);
+        crate::remove_test_dir(&fx.root);
     }
 
     #[tokio::test]
@@ -465,7 +465,7 @@ mod tests {
             rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
             0
         );
-        let _ = std::fs::remove_dir_all(&fx.root);
+        crate::remove_test_dir(&fx.root);
     }
 
     #[tokio::test]
@@ -482,7 +482,7 @@ mod tests {
         assert!(!fx.dir.join(format!("{PKG}.wasm")).exists());
         assert!(apk::is_apk_installed(&fx.conn, &fx.dir, PKG).await.unwrap());
 
-        let _ = std::fs::remove_dir_all(&fx.root);
+        crate::remove_test_dir(&fx.root);
     }
 
     enum FailingWasmLoader {
@@ -513,7 +513,7 @@ mod tests {
         assert!(fx.dir.join(JAR_NAME).is_file());
         assert!(!fx.dir.join(format!("{PKG}.wasm")).exists());
 
-        let _ = std::fs::remove_dir_all(&fx.root);
+        crate::remove_test_dir(&fx.root);
     }
 
     #[tokio::test]
@@ -544,7 +544,7 @@ mod tests {
                     .any(|(method, _)| method == "ext.unload")
             );
 
-            let _ = std::fs::remove_dir_all(&fx.root);
+            crate::remove_test_dir(&fx.root);
         }
     }
 }

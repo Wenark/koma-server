@@ -1,6 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -37,7 +36,12 @@ fn package_stripe(pkg_name: &str) -> usize {
 }
 
 pub(super) fn package_lock(pkg_name: &str) -> &'static Mutex<()> {
-    &PACKAGE_LOCKS[package_stripe(pkg_name)]
+    lock_for_stripe(package_stripe(pkg_name))
+}
+
+fn lock_for_stripe(stripe: usize) -> &'static Mutex<()> {
+    let [first, ..] = &PACKAGE_LOCKS;
+    PACKAGE_LOCKS.get(stripe).unwrap_or(first)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,7 +88,7 @@ pub fn verify(key: &str, bytes: &[u8], signature: &[u8]) -> Result<(), Error> {
         .ok_or_else(|| rejected("store signature is malformed"))?;
     VerifyingKey::from_bytes(&key)
         .and_then(|key| key.verify_strict(bytes, &Signature::from_bytes(&signature)))
-        .map_err(|_| rejected("store signature does not verify"))
+        .map_err(|error| rejected(format!("store signature does not verify: {error}")))
 }
 
 async fn run_blocking<T, F>(work: F) -> Result<T, Error>
@@ -360,7 +364,7 @@ pub(crate) async fn auto_install_for_store(
     let stripes: BTreeSet<_> = staged.iter().map(|(pkg, _)| package_stripe(pkg)).collect();
     let mut guards = Vec::with_capacity(stripes.len());
     for stripe in stripes {
-        guards.push(PACKAGE_LOCKS[stripe].lock().await);
+        guards.push(lock_for_stripe(stripe).lock().await);
     }
     let mut paths = Vec::new();
     for (pkg, package) in staged {
@@ -397,6 +401,7 @@ pub(crate) async fn auto_install_for_store(
             eprintln!("Warning: auto-install could not update metadata for {pkg}: {error}");
         }
     }
+    drop(guards);
     installed_pkgs.len()
 }
 
@@ -464,27 +469,37 @@ impl PublishBackup {
     fn restore_sync(self) {
         let backup_path = self.backup_dir.path();
         if self.had_wasm {
-            let _ = std::fs::copy(backup_path.join("prev.wasm"), &self.wasm);
-        } else {
-            let _ = remove(&self.wasm);
+            if let Err(error) = std::fs::copy(backup_path.join("prev.wasm"), &self.wasm) {
+                eprintln!("install: copy failed: {error}");
+            }
+        } else if let Err(error) = remove(&self.wasm) {
+            eprintln!("install: remove failed: {error}");
         }
         if self.had_site {
-            let _ = std::fs::copy(backup_path.join("prev.json"), &self.site);
-        } else {
-            let _ = remove(&self.site);
+            if let Err(error) = std::fs::copy(backup_path.join("prev.json"), &self.site) {
+                eprintln!("install: copy failed: {error}");
+            }
+        } else if let Err(error) = remove(&self.site) {
+            eprintln!("install: remove failed: {error}");
         }
         for engine in self.created_engines {
-            let _ = remove(&engine);
+            if let Err(error) = remove(&engine) {
+                eprintln!("install: remove failed: {error}");
+            }
         }
         drop(self.backup_dir);
     }
 
     async fn restore(self) {
-        let _ = tokio::task::spawn_blocking(move || self.restore_sync()).await;
+        if let Err(error) = tokio::task::spawn_blocking(move || self.restore_sync()).await {
+            eprintln!("install: background task failed: {error}");
+        }
     }
 
     async fn discard(self) {
-        let _ = tokio::task::spawn_blocking(move || drop(self.backup_dir)).await;
+        if let Err(error) = tokio::task::spawn_blocking(move || drop(self.backup_dir)).await {
+            eprintln!("install: background task failed: {error}");
+        }
     }
 }
 
@@ -507,7 +522,9 @@ fn publish_engines(
         ));
         std::fs::copy(entry.path(), &staged_copy)?;
         if let Err(error) = std::fs::rename(&staged_copy, &dest) {
-            let _ = remove(&staged_copy);
+            if let Err(error) = remove(&staged_copy) {
+                eprintln!("install: remove failed: {error}");
+            }
             return Err(error.into());
         }
         created.push(dest);
@@ -534,52 +551,53 @@ impl StagedPackage {
     async fn publish_with_backup(self, dir: &Path, pkg: &str) -> Result<PublishBackup, Error> {
         let dir_owned = dir.to_path_buf();
         let pkg_owned = pkg.to_owned();
-        run_blocking(move || {
-            let wasm = wasm_path(&dir_owned, &pkg_owned)?;
-            let site = package_path(&dir_owned, &pkg_owned, "json")?;
-            let backup_dir = tempfile::tempdir_in(&dir_owned)?;
-            let mut had_wasm = false;
-            if wasm.is_file() {
-                std::fs::copy(&wasm, backup_dir.path().join("prev.wasm"))?;
-                had_wasm = true;
-            }
-            let mut had_site = false;
-            if site.is_file() {
-                std::fs::copy(&site, backup_dir.path().join("prev.json"))?;
-                had_site = true;
-            }
-            let mut backup = PublishBackup {
-                backup_dir,
-                wasm: wasm.clone(),
-                site: site.clone(),
-                had_wasm,
-                had_site,
-                created_engines: Vec::new(),
+        run_blocking(move || self.publish_with_backup_sync(&dir_owned, &pkg_owned)).await
+    }
+
+    fn publish_with_backup_sync(self, dir: &Path, pkg: &str) -> Result<PublishBackup, Error> {
+        let wasm = wasm_path(dir, pkg)?;
+        let site = package_path(dir, pkg, "json")?;
+        let backup_dir = tempfile::tempdir_in(dir)?;
+        let mut had_wasm = false;
+        if wasm.is_file() {
+            std::fs::copy(&wasm, backup_dir.path().join("prev.wasm"))?;
+            had_wasm = true;
+        }
+        let mut had_site = false;
+        if site.is_file() {
+            std::fs::copy(&site, backup_dir.path().join("prev.json"))?;
+            had_site = true;
+        }
+        let mut backup = PublishBackup {
+            backup_dir,
+            wasm: wasm.clone(),
+            site: site.clone(),
+            had_wasm,
+            had_site,
+            created_engines: Vec::new(),
+        };
+        let result = (|| -> Result<(), Error> {
+            let (target, obsolete) = if self.path.extension().is_some_and(|ext| ext == "json") {
+                publish_engines(
+                    self.dir.path(),
+                    &dir.join("engines"),
+                    &mut backup.created_engines,
+                )?;
+                (site, wasm)
+            } else {
+                (wasm, site)
             };
-            let result = (|| -> Result<(), Error> {
-                let (target, obsolete) = if self.path.extension().is_some_and(|ext| ext == "json") {
-                    publish_engines(
-                        self.dir.path(),
-                        &dir_owned.join("engines"),
-                        &mut backup.created_engines,
-                    )?;
-                    (site, wasm)
-                } else {
-                    (wasm, site)
-                };
-                std::fs::rename(&self.path, &target)?;
-                remove(&obsolete)?;
-                Ok(())
-            })();
-            match result {
-                Ok(()) => Ok(backup),
-                Err(error) => {
-                    backup.restore_sync();
-                    Err(error)
-                }
+            std::fs::rename(&self.path, &target)?;
+            remove(&obsolete)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => Ok(backup),
+            Err(error) => {
+                backup.restore_sync();
+                Err(error)
             }
-        })
-        .await
+        }
     }
 }
 
@@ -631,12 +649,7 @@ pub(crate) async fn install_extension(
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
+    hex::encode(Sha256::digest(bytes))
 }
 
 fn remove(path: &Path) -> Result<(), Error> {
@@ -705,6 +718,7 @@ pub(crate) async fn activate_wasm_with(
     for &id in &new_ids {
         registry.register_staged(&staged, id);
     }
+    drop(staged);
     for &id in &old_source_ids {
         if !new_ids.contains(&id) {
             registry.unregister(id);
@@ -872,7 +886,11 @@ mod tests {
         let wasm = b"\0asm engine".to_vec();
         let mut document: serde_json::Value =
             serde_json::from_slice(&index(&key, 1, &sha(&wasm))).unwrap();
-        document["extensionList"]["extensions"][0]["descriptor"] = serde_json::json!({"sites": []});
+        document
+            .pointer_mut("/extensionList/extensions/0")
+            .and_then(serde_json::Value::as_object_mut)
+            .unwrap()
+            .insert("descriptor".to_owned(), serde_json::json!({"sites": []}));
         let base = serve(store(&key, serde_json::to_vec(&document).unwrap(), &wasm)).await;
         let url = format!("{base}/index.json");
         let dir = temp_dir();
@@ -883,8 +901,11 @@ mod tests {
         assert_eq!(site, dir.join("demo.json"));
         let file: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&site).unwrap()).unwrap();
-        assert_eq!(file["engine"], sha(&wasm));
-        assert_eq!(file["descriptor"], serde_json::json!({"sites": []}));
+        assert_eq!(*file.get("engine").unwrap(), sha(&wasm));
+        assert_eq!(
+            *file.get("descriptor").unwrap(),
+            serde_json::json!({"sites": []})
+        );
         let engine = dir.join("engines").join(format!("{}.wasm", sha(&wasm)));
         assert_eq!(std::fs::read(engine).unwrap(), wasm);
         assert!(!wasm_path(&dir, "demo").unwrap().exists());
@@ -953,16 +974,18 @@ mod tests {
         let wasm = b"not-valid-wasm".to_vec();
         let mut document: serde_json::Value =
             serde_json::from_slice(&index(&key, 1, &sha(&wasm))).unwrap();
-        document["extensionList"]["extensions"][0]["packageName"] =
-            serde_json::json!("eu.test.unloaded");
+        *document
+            .pointer_mut("/extensionList/extensions/0/packageName")
+            .unwrap() = serde_json::json!("eu.test.unloaded");
         let base = serve(store(&key, serde_json::to_vec(&document).unwrap(), &wasm)).await;
         let url = format!("{base}/index.json");
         assert!(pin_store(&dir, &url).await.unwrap());
         let installed = auto_install_for_store(&conn, &registry, &dir, &url).await;
+        drop(registry);
         assert_eq!(installed, 0);
         assert!(dir.join("eu.test.unloaded.wasm").is_file());
 
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::remove_test_dir(&dir);
     }
 
     #[test]
@@ -1102,7 +1125,9 @@ mod tests {
         for engine in [1_u32, 2_u32] {
             let mut document: serde_json::Value =
                 serde_json::from_slice(&index(&key, u64::from(engine), &sha(&wasm))).unwrap();
-            document["extensionList"]["extensions"][0]["engine"] = serde_json::json!(engine);
+            *document
+                .pointer_mut("/extensionList/extensions/0/engine")
+                .unwrap() = serde_json::json!(engine);
             let base = serve(store(&key, serde_json::to_vec(&document).unwrap(), &wasm)).await;
             let url = format!("{base}/index.json");
             assert!(pin_store(&dir, &url).await.unwrap());
@@ -1113,7 +1138,9 @@ mod tests {
 
         let mut document: serde_json::Value =
             serde_json::from_slice(&index(&key, 3, &sha(&wasm))).unwrap();
-        document["extensionList"]["extensions"][0]["engine"] = serde_json::json!(3);
+        *document
+            .pointer_mut("/extensionList/extensions/0/engine")
+            .unwrap() = serde_json::json!(3);
         let base = serve(store(&key, serde_json::to_vec(&document).unwrap(), &wasm)).await;
         let url = format!("{base}/index.json");
         assert!(pin_store(&dir, &url).await.unwrap());
@@ -1243,6 +1270,7 @@ async fn db_failure_after_publish_rolls_back_disk_registry_and_db() {
     assert_eq!(std::fs::read(&installed).unwrap(), b"previous");
     assert!(registry.get(1001).is_some());
     assert!(registry.get(2002).is_none());
+    drop(registry);
     let mut rows = conn
         .query(
             "SELECT version_code FROM extension WHERE pkg_name = 'en.demo'",

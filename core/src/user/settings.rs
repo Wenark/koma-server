@@ -540,13 +540,13 @@ pub(crate) fn parse_duration_nanos(text: &str) -> Result<i128> {
         }
         let whole = whole
             .parse::<i128>()
-            .map_err(|_| Error::Decode(format!("invalid duration {text}")))?;
+            .map_err(|error| Error::Decode(format!("invalid duration {text}: {error}")))?;
         let frac_len = frac.len();
         let frac = if frac.is_empty() {
             0
         } else {
             frac.parse::<i128>()
-                .map_err(|_| Error::Decode(format!("invalid duration {text}")))?
+                .map_err(|error| Error::Decode(format!("invalid duration {text}: {error}")))?
         };
         let scale = 10_i128.pow(u32::try_from(frac_len).unwrap_or(0));
         let factor: i128 = match unit {

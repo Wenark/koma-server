@@ -147,7 +147,7 @@ pub fn save_image(
         .unwrap_or_else(|| "jpg".to_owned());
     let actual_path = format!("{file_path}.{extension}");
     crate::util::fs::write_atomic(Path::new(&actual_path), image)?;
-    let _ = fs::remove_file(format!("{file_path}.tmp"));
+    crate::util::fs::report_cleanup(fs::remove_file(format!("{file_path}.tmp")));
     let mime = image_type
         .map(|image_type| image_type.mime().to_owned())
         .or(mime)
@@ -157,7 +157,7 @@ pub fn save_image(
 
 pub fn clear_cached_image(save_dir: &str, file_name: &str) {
     if let Some(cached_file) = find_file_name_starting_with(save_dir, file_name) {
-        let _ = fs::remove_file(cached_file);
+        crate::util::fs::report_cleanup(fs::remove_file(cached_file));
     }
 }
 
@@ -189,8 +189,8 @@ pub(crate) struct CachedImage {
 
 impl CachedImage {
     pub(crate) fn find(dir: &str, name: &str, disk_mime: bool, create: bool) -> Self {
-        if create {
-            let _ = fs::create_dir_all(dir);
+        if create && let Err(error) = fs::create_dir_all(dir) {
+            eprintln!("image_response: create dir all failed: {error}");
         }
         Self {
             base: format!("{dir}/{name}"),
@@ -230,8 +230,10 @@ impl CachedImage {
         {
             match fs::read(file) {
                 Ok(current) if current == image.body => {
-                    if let Ok(file) = fs::File::options().write(true).open(file) {
-                        let _ = file.set_modified(SystemTime::now());
+                    if let Ok(file) = fs::File::options().write(true).open(file)
+                        && let Err(error) = file.set_modified(SystemTime::now())
+                    {
+                        eprintln!("image_response: set modified failed: {error}");
                     }
                     return Ok((image.body, cached_mime(file, &self.base)));
                 }
@@ -244,7 +246,7 @@ impl CachedImage {
                 if let Some(file) = &self.file
                     && file != &actual
                 {
-                    let _ = fs::remove_file(file);
+                    crate::util::fs::report_cleanup(fs::remove_file(file));
                 }
                 let mime = if self.disk_mime {
                     cached_mime(&actual, &self.base)

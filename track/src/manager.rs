@@ -234,7 +234,7 @@ impl Trackers {
             MANGABAKA => 6,
             _ => return None,
         };
-        Some(Arc::clone(&self.services[index]))
+        self.services.get(index).map(Arc::clone)
     }
 
     #[must_use]

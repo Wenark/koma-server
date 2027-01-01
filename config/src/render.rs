@@ -14,7 +14,7 @@ fn write_json_string(s: &str, out: &mut String) {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if c.is_control() => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
+                assert!(write!(out, "\\u{:04x}", u32::from(c)).is_ok());
             }
             c => out.push(c),
         }
@@ -33,7 +33,7 @@ fn write_java_double(d: f64, out: &mut String) {
     }
     let abs = d.abs();
     if d == 0.0 || (1e-3..1e7).contains(&abs) {
-        let _ = write!(out, "{d:?}");
+        assert!(write!(out, "{d:?}").is_ok());
         return;
     }
     let sci = format!("{d:e}");
@@ -56,14 +56,14 @@ fn java_double(d: f64) -> String {
 fn write_number(n: &serde_json::Number, out: &mut String) {
     match (n.as_i64(), n.as_u64(), n.as_f64()) {
         (Some(i), _, _) => {
-            let _ = write!(out, "{i}");
+            assert!(write!(out, "{i}").is_ok());
         }
         (None, Some(u), _) => {
-            let _ = write!(out, "{u}");
+            assert!(write!(out, "{u}").is_ok());
         }
         (None, None, Some(f)) => write_java_double(f, out),
         _ => {
-            let _ = write!(out, "{n}");
+            assert!(write!(out, "{n}").is_ok());
         }
     }
 }

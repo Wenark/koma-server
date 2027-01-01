@@ -106,7 +106,7 @@ fn is_variant(value: &str) -> bool {
     if !is_alnum(value) {
         return false;
     }
-    length != 4 || value.as_bytes()[0].is_ascii_digit()
+    length != 4 || value.as_bytes().first().is_some_and(u8::is_ascii_digit)
 }
 
 fn parse_tag(tag: &str) -> Locale {
@@ -134,8 +134,7 @@ fn parse_tag(tag: &str) -> Locale {
         ..Locale::default()
     };
     let mut index = 1;
-    while index < tokens.len() {
-        let token = tokens[index];
+    while let Some(&token) = tokens.get(index) {
         if token.is_empty() {
             if index + 1 == tokens.len() {
                 break;
@@ -179,8 +178,10 @@ impl Locale {
     #[must_use]
     pub fn for_language_tag(tag: &str) -> Self {
         let lower = tag.to_ascii_lowercase();
-        if let Ok(index) = GRANDFATHERED.binary_search_by_key(&lower.as_str(), |(key, _)| *key) {
-            return parse_tag(GRANDFATHERED[index].1);
+        if let Ok(index) = GRANDFATHERED.binary_search_by_key(&lower.as_str(), |(key, _)| *key)
+            && let Some((_, equivalent)) = GRANDFATHERED.get(index)
+        {
+            return parse_tag(equivalent);
         }
         parse_tag(tag)
     }
@@ -311,7 +312,7 @@ fn region_equivalent(range: &str) -> Option<String> {
             continue;
         }
         let end = index + key.len();
-        if end == range.len() || range.as_bytes()[end] == b'-' {
+        if end == range.len() || range.as_bytes().get(end) == Some(&b'-') {
             return Some(range.replacen(key, replacement, 1));
         }
     }
@@ -349,11 +350,14 @@ fn parse_weight(value: &str, range: &str) -> Result<f64, I18nError> {
         "Infinity" | "+Infinity" => f64::INFINITY,
         "-Infinity" => f64::NEG_INFINITY,
         "NaN" | "+NaN" | "-NaN" => f64::NAN,
-        other => other.parse::<f64>().map_err(|_| {
-            I18nError::InvalidLanguageRange(format!(
-                "weight=\"{value}\" for language range \"{range}\""
-            ))
-        })?,
+        other => match other.parse::<f64>() {
+            Ok(weight) => weight,
+            Err(_) => {
+                return Err(I18nError::InvalidLanguageRange(format!(
+                    "weight=\"{value}\" for language range \"{range}\""
+                )));
+            }
+        },
     };
     if !(0.0..=1.0).contains(&parsed) {
         return Err(I18nError::InvalidLanguageRange(format!(
@@ -385,7 +389,7 @@ fn parse_range(range: &str) -> Result<String, I18nError> {
         return Err(invalid());
     }
     let subtags: Vec<&str> = range.split('-').collect();
-    if !is_valid_subtag(subtags[0], true)
+    if !is_valid_subtag(subtags.first().ok_or_else(invalid)?, true)
         || subtags
             .iter()
             .skip(1)
@@ -399,12 +403,15 @@ fn parse_range(range: &str) -> Result<String, I18nError> {
 fn language_equivalents(range: &str) -> Vec<String> {
     let mut current = range;
     loop {
-        if let Ok(index) = SINGLE_EQUIVALENTS.binary_search_by_key(&current, |(key, _)| *key) {
-            return vec![range.replacen(current, SINGLE_EQUIVALENTS[index].1, 1)];
+        if let Ok(index) = SINGLE_EQUIVALENTS.binary_search_by_key(&current, |(key, _)| *key)
+            && let Some((_, equivalent)) = SINGLE_EQUIVALENTS.get(index)
+        {
+            return vec![range.replacen(current, equivalent, 1)];
         }
-        if let Ok(index) = MULTI_EQUIVALENTS.binary_search_by_key(&current, |(key, _)| *key) {
-            return MULTI_EQUIVALENTS[index]
-                .1
+        if let Ok(index) = MULTI_EQUIVALENTS.binary_search_by_key(&current, |(key, _)| *key)
+            && let Some((_, equivalent)) = MULTI_EQUIVALENTS.get(index)
+        {
+            return equivalent
                 .iter()
                 .map(|equivalent| range.replacen(current, equivalent, 1))
                 .collect();
@@ -495,15 +502,15 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
     }
     let (mut pi, mut ti, mut star_p, mut star_t) = (0, 0, None, 0);
     while ti < t.len() {
-        if pi < p.len() && p[pi] == b'*' {
+        if p.get(pi) == Some(&b'*') {
             star_p = Some(pi);
             pi += 1;
             star_t = ti;
-        } else if pi < p.len() && p[pi] == t[ti] {
+        } else if p.get(pi) == t.get(ti) {
             pi += 1;
             ti += 1;
         } else if let Some(sp) = star_p
-            && t[star_t].is_ascii_alphanumeric()
+            && t.get(star_t).is_some_and(u8::is_ascii_alphanumeric)
         {
             star_t += 1;
             ti = star_t;
@@ -512,7 +519,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
             return false;
         }
     }
-    while pi < p.len() && p[pi] == b'*' {
+    while p.get(pi) == Some(&b'*') {
         pi += 1;
     }
     pi == p.len()
@@ -522,7 +529,8 @@ fn truncate_range(range: &str) -> &str {
     match range.rfind('-') {
         Some(index) => {
             let mut truncated = &range[..index];
-            if truncated.len() >= 2 && truncated.as_bytes()[truncated.len() - 2] == b'-' {
+            if truncated.len() >= 2 && truncated.as_bytes().get(truncated.len() - 2) == Some(&b'-')
+            {
                 truncated = &truncated[..truncated.len() - 2];
             }
             truncated
@@ -557,10 +565,7 @@ pub(crate) fn lookup_with_tags(
         return Ok(None);
     }
     let split = ranges.iter().position(|range| range.zero);
-    let (nonzero, zero) = match split {
-        Some(index) => (&ranges[..index], &ranges[index..]),
-        None => (&ranges[..], &ranges[0..0]),
-    };
+    let (nonzero, zero) = ranges.split_at(split.unwrap_or(ranges.len()));
     for range in nonzero {
         if range.range == "*" {
             continue;
@@ -578,7 +583,7 @@ pub(crate) fn lookup_with_tags(
     Ok(None)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn lookup(locales: &[Locale], header: &str) -> Result<Option<Locale>, I18nError> {
     let lower_tags: Vec<String> = locales
         .iter()
@@ -620,13 +625,17 @@ mod tests {
     fn language_tags_match_the_original() {
         let data = include_str!("../../tests/fixtures/opds/language-tag.tsv");
         for row in rows(data) {
-            let tag = unhex(&row[0]);
+            let tag = unhex(row.first().unwrap());
             let locale = Locale::for_language_tag(&tag);
-            assert_eq!(locale.language_tag(), unhex(&row[1]), "tag {tag:?}");
-            assert_eq!(locale.language(), unhex(&row[2]), "tag {tag:?}");
-            assert_eq!(locale.script(), unhex(&row[3]), "tag {tag:?}");
-            assert_eq!(locale.region(), unhex(&row[4]), "tag {tag:?}");
-            assert_eq!(locale.variant(), unhex(&row[5]), "tag {tag:?}");
+            assert_eq!(
+                locale.language_tag(),
+                unhex(row.get(1).unwrap()),
+                "tag {tag:?}"
+            );
+            assert_eq!(locale.language(), unhex(row.get(2).unwrap()), "tag {tag:?}");
+            assert_eq!(locale.script(), unhex(row.get(3).unwrap()), "tag {tag:?}");
+            assert_eq!(locale.region(), unhex(row.get(4).unwrap()), "tag {tag:?}");
+            assert_eq!(locale.variant(), unhex(row.get(5).unwrap()), "tag {tag:?}");
         }
     }
 
@@ -634,12 +643,12 @@ mod tests {
     fn extension_language_tags_keep_base_fields() {
         let data = include_str!("../../tests/fixtures/opds/language-tag-ext.tsv");
         for row in rows(data) {
-            let tag = unhex(&row[0]);
+            let tag = unhex(row.first().unwrap());
             let locale = Locale::for_language_tag(&tag);
-            assert_eq!(locale.language(), unhex(&row[1]), "tag {tag:?}");
-            assert_eq!(locale.script(), unhex(&row[2]), "tag {tag:?}");
-            assert_eq!(locale.region(), unhex(&row[3]), "tag {tag:?}");
-            assert_eq!(locale.variant(), unhex(&row[4]), "tag {tag:?}");
+            assert_eq!(locale.language(), unhex(row.get(1).unwrap()), "tag {tag:?}");
+            assert_eq!(locale.script(), unhex(row.get(2).unwrap()), "tag {tag:?}");
+            assert_eq!(locale.region(), unhex(row.get(3).unwrap()), "tag {tag:?}");
+            assert_eq!(locale.variant(), unhex(row.get(4).unwrap()), "tag {tag:?}");
         }
     }
 

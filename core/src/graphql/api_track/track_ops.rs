@@ -492,11 +492,7 @@ pub async fn update(
             track.status = tracker.reading_status();
         }
         track.last_chapter_read = last_chapter_read;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "Matches Kotlin Double.toInt() comparison"
-        )]
-        let truncated = last_chapter_read as i32;
+        let truncated = suwayomi_track::num::to_int(last_chapter_read);
         if track.total_chapters != 0 && truncated == track.total_chapters {
             track.status = tracker.completion_status();
             track.finished_reading_date = current_time_millis();

@@ -5,7 +5,7 @@ use super::{
     Column, Error, Kind, NULL_MARKER, SENTINEL, SchemaVersion, Table, classify_version, utf8,
 };
 
-pub type H2Columns = HashMap<String, HashSet<String>>;
+pub(crate) type H2Columns = HashMap<String, HashSet<String>>;
 
 const SURROGATE_PATTERN: &str =
     r"[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]";
@@ -15,7 +15,7 @@ const IDENTITIES: &str = "SELECT TABLE_NAME, IDENTITY_BASE FROM INFORMATION_SCHE
 const MIGRATION_VERSION: &str =
     "SELECT COALESCE(MAX(\"VERSION\"), 0) AS \"VERSION\" FROM \"MIGRATIONS\"";
 
-pub const SYNTHETIC_M0065_TABLES: [&str; 6] = [
+pub(crate) const SYNTHETIC_M0065_TABLES: [&str; 6] = [
     "useraccount",
     "userroles",
     "userpermissions",
@@ -35,7 +35,7 @@ const USER_ID_M0065_TABLES: [&str; 8] = [
     "trackrecord",
 ];
 
-pub fn probe_version(
+pub(crate) fn probe_version(
     java: &Path,
     h2_path: &Path,
     server_jar: &Path,
@@ -67,10 +67,9 @@ pub fn probe_version(
     let raw = record
         .get(0)
         .ok_or_else(|| Error::Invalid("missing version in MIGRATIONS export".to_owned()))?;
-    let version = raw
-        .trim()
-        .parse::<i64>()
-        .map_err(|_| Error::Invalid(format!("invalid H2 migration version: {raw:?}")))?;
+    let version = raw.trim().parse::<i64>().map_err(|error| {
+        Error::Invalid(format!("invalid H2 migration version: {raw:?}: {error}"))
+    })?;
     let schema_version = classify_version(version)?;
     let h2_columns = read_h2_columns(&columns_csv)?;
     Ok((schema_version, h2_columns))
@@ -94,7 +93,7 @@ fn read_h2_columns(path: &Path) -> Result<H2Columns, Error> {
     Ok(columns)
 }
 
-pub fn filter_tables(
+pub(crate) fn filter_tables(
     mut tables: Vec<Table>,
     h2_columns: &H2Columns,
     version: SchemaVersion,
@@ -134,7 +133,7 @@ pub fn filter_tables(
     tables
 }
 
-pub fn run(
+pub(crate) fn run(
     java: &Path,
     h2_path: &Path,
     server_jar: &Path,

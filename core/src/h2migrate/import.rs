@@ -38,7 +38,7 @@ struct Trigger {
     sql: String,
 }
 
-pub async fn read_tables(conn: &Connection) -> Result<Vec<Table>, Error> {
+pub(crate) async fn read_tables(conn: &Connection) -> Result<Vec<Table>, Error> {
     let mut tables = Vec::with_capacity(TABLES.len());
     for name in TABLES {
         tables.push(Table {
@@ -71,7 +71,7 @@ fn kind_of(declared: &str) -> Result<Kind, Error> {
     }
 }
 
-pub async fn check_seed_only(conn: &Connection, tables: &[Table]) -> Result<(), Error> {
+pub(crate) async fn check_seed_only(conn: &Connection, tables: &[Table]) -> Result<(), Error> {
     for table in tables {
         let seed = SEED_ROWS
             .iter()
@@ -94,7 +94,7 @@ async fn row_count(conn: &Connection, table: &str) -> Result<usize, Error> {
     usize::try_from(row.get::<i64>(0)?).map_err(|error| Error::Invalid(error.to_string()))
 }
 
-pub async fn import(
+pub(crate) async fn import(
     conn: &Connection,
     tables: &[Table],
     dir: &Path,
@@ -198,7 +198,7 @@ async fn read_triggers(conn: &Connection) -> Result<Vec<Trigger>, Error> {
     Ok(triggers)
 }
 
-type BatchMessage = Result<(Vec<Value>, usize, usize), Error>;
+type BatchMessage = (Vec<Value>, usize, usize);
 
 fn stream_csv_batches(
     csv_path: &Path,
@@ -223,7 +223,7 @@ fn stream_csv_batches(
             let chunk_replaced = std::mem::take(&mut batch_replaced);
             pending_rows = 0;
             if tx
-                .blocking_send(Ok((chunk, batch_rows, chunk_replaced)))
+                .blocking_send((chunk, batch_rows, chunk_replaced))
                 .is_err()
             {
                 return Ok(());
@@ -231,7 +231,8 @@ fn stream_csv_batches(
         }
     }
     if pending_rows > 0 {
-        let _ = tx.blocking_send(Ok((batch, pending_rows, batch_replaced)));
+        tx.blocking_send((batch, pending_rows, batch_replaced))
+            .map_err(|error| Error::Invalid(format!("CSV batch receiver closed: {error}")))?;
     }
     Ok(())
 }
@@ -248,42 +249,32 @@ async fn import_table(
     let batch_rows = (MAX_BATCH_PARAMS / cols).clamp(1, MAX_BATCH_ROWS);
     let (tx, mut rx) = mpsc::channel::<BatchMessage>(CHANNEL_BOUND);
     let producer = tokio::task::spawn_blocking(move || {
-        if let Err(err) = stream_csv_batches(&csv_path, &owned_table, batch_rows, &tx) {
-            let _ = tx.blocking_send(Err(err));
-        }
+        stream_csv_batches(&csv_path, &owned_table, batch_rows, &tx)
     });
 
     let full_sql = insert_batch_sql(table, batch_rows);
     let mut rows = 0usize;
     let mut write_error: Option<Error> = None;
-    while let Some(message) = rx.recv().await {
-        match message {
-            Ok((batch, count, batch_replaced)) => {
-                *replaced += batch_replaced;
-                let res = if count == batch_rows {
-                    conn.execute(full_sql.as_str(), batch).await
-                } else {
-                    let sql = insert_batch_sql(table, count);
-                    conn.execute(sql.as_str(), batch).await
-                };
-                if let Err(err) = res {
-                    write_error = Some(err.into());
-                    break;
-                }
-                rows += count;
-            }
-            Err(err) => {
-                write_error = Some(err);
-                break;
-            }
+    while let Some((batch, count, batch_replaced)) = rx.recv().await {
+        *replaced += batch_replaced;
+        let res = if count == batch_rows {
+            conn.execute(full_sql.as_str(), batch).await
+        } else {
+            let sql = insert_batch_sql(table, count);
+            conn.execute(sql.as_str(), batch).await
+        };
+        if let Err(err) = res {
+            write_error = Some(err.into());
+            break;
         }
+        rows += count;
     }
     drop(rx);
     let join_res = producer.await;
     if let Some(err) = write_error {
         return Err(err);
     }
-    join_res.map_err(|err| Error::Invalid(format!("h2migrate csv reader failed: {err}")))?;
+    join_res.map_err(|err| Error::Invalid(format!("h2migrate csv reader failed: {err}")))??;
 
     if row_count(conn, table.name).await? != rows {
         return Err(Error::Invalid(format!(
@@ -313,12 +304,12 @@ fn check_headers(table: &Table, headers: &csv::StringRecord) -> Result<(), Error
 fn insert_batch_sql(table: &Table, row_count: usize) -> String {
     let cols = table.columns.len();
     let mut sql = String::with_capacity(64 + row_count * cols * 4);
-    let _ = write!(sql, "INSERT INTO \"{}\" (", table.name);
+    assert!(write!(sql, "INSERT INTO \"{}\" (", table.name).is_ok());
     for (idx, column) in table.columns.iter().enumerate() {
         if idx > 0 {
             sql.push_str(", ");
         }
-        let _ = write!(sql, "\"{}\"", column.name);
+        assert!(write!(sql, "\"{}\"", column.name).is_ok());
     }
     sql.push_str(") VALUES ");
     let mut param = 1_usize;
@@ -331,7 +322,7 @@ fn insert_batch_sql(table: &Table, row_count: usize) -> String {
             if col > 0 {
                 sql.push_str(", ");
             }
-            let _ = write!(sql, "?{param}");
+            assert!(write!(sql, "?{param}").is_ok());
             param += 1;
         }
         sql.push(')');
@@ -365,9 +356,10 @@ fn integer(table: &str, column: &Column, field: &str) -> Result<i64, Error> {
     match field {
         "TRUE" => Ok(1),
         "FALSE" => Ok(0),
-        _ => field
-            .parse::<i64>()
-            .map_err(|_| invalid(table, column, field)),
+        _ => match field.parse::<i64>() {
+            Ok(value) => Ok(value),
+            Err(_) => Err(invalid(table, column, field)),
+        },
     }
 }
 
@@ -414,7 +406,7 @@ fn read_identities(path: &Path) -> Result<Vec<(&'static str, i64)>, Error> {
         };
         let base = base
             .parse::<i64>()
-            .map_err(|_| Error::Invalid(format!("identity base of {name}")))?;
+            .map_err(|error| Error::Invalid(format!("identity base of {name}: {error}")))?;
         let seq = base
             .checked_sub(1)
             .ok_or_else(|| Error::Invalid(format!("identity base of {name}")))?;

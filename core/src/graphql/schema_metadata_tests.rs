@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -49,7 +50,7 @@ fn push_annotation(
 
 fn actual_rows(json: &Value) -> BTreeSet<String> {
     let mut rows = BTreeSet::new();
-    for ty in json["__schema"]["types"].as_array().into_iter().flatten() {
+    for ty in json.at("/__schema/types").as_array().into_iter().flatten() {
         let Some(name) = ty["name"].as_str() else {
             continue;
         };
@@ -92,7 +93,7 @@ async fn schema_metadata_matches_kotlin_fixture() {
     let json = response.data.into_json().unwrap();
     let actual = actual_rows(&json);
     let recorded: Value = serde_json::from_str(RECORDED).unwrap();
-    let expected = actual_rows(&recorded["data"]);
+    let expected = actual_rows(recorded.get("data").unwrap());
     let missing: Vec<&String> = expected.difference(&actual).collect();
     let extra: Vec<&String> = actual.difference(&expected).collect();
     assert!(
@@ -169,10 +170,10 @@ async fn variant_and_field_deprecations_resolve_against_in_memory_db() {
     let response = schema.execute(request).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     let json = response.data.into_json().unwrap();
-    assert_eq!(json["probe"], "OLD");
-    assert_eq!(json["object"]["legacy"], 42);
+    assert_eq!(*json.get("probe").unwrap(), "OLD");
+    json.assert_at("/object/legacy", 42);
     assert_eq!(
-        json["enumType"]["enumValues"],
+        *json.at("/enumType/enumValues"),
         json!([
             {"name": "KEEP", "isDeprecated": false, "deprecationReason": null},
             {"name": "OLD", "isDeprecated": true, "deprecationReason": "Use KEEP"},
@@ -180,7 +181,7 @@ async fn variant_and_field_deprecations_resolve_against_in_memory_db() {
         ])
     );
     assert_eq!(
-        json["objectType"]["fields"],
+        *json.at("/objectType/fields"),
         json!([
             {"name": "legacy", "isDeprecated": true, "deprecationReason": "Use value instead"}
         ])

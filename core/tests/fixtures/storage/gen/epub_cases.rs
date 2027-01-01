@@ -1,4 +1,4 @@
-pub struct EpubCase {
+pub(crate) struct EpubCase {
     pub file: &'static str,
     pub href: &'static str,
     pub images: &'static [&'static str],
@@ -10,7 +10,7 @@ pub struct EpubCase {
     pub date_upload: Option<i64>,
 }
 
-pub const EPUB_CASES: &[EpubCase] = &[
+pub(crate) const EPUB_CASES: &[EpubCase] = &[
     EpubCase {
         file: "basic.epub",
         href: "OPS/book.opf",
@@ -123,7 +123,7 @@ pub const EPUB_CASES: &[EpubCase] = &[
     },
 ];
 
-pub const DATE_CASES: &[(&str, Option<i64>)] = &[
+pub(crate) const DATE_CASES: &[(&str, Option<i64>)] = &[
     ("2020-01-02T03:04:05+0000", Some(1_577_934_245_000)),
     ("2020-01-02T03:04:05+2359", Some(1_577_847_905_000)),
     ("2020-01-02T03:04:05+2360", None),

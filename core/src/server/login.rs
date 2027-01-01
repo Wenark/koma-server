@@ -18,7 +18,7 @@ const CSRF_EXPIRED: &str = "login_csrf_expired";
 const LOGIN_FAILED: &str = "login_failed";
 const NOT_RELATIVE: &str = "Given redirect is not relative, refusing";
 
-pub async fn get_login(
+pub(crate) async fn get_login(
     State(deps): State<ServerDeps>,
     Extension(session): Extension<Session>,
     headers: HeaderMap,
@@ -38,7 +38,7 @@ pub async fn get_login(
         .into_response())
 }
 
-pub async fn post_login(
+pub(crate) async fn post_login(
     Extension(guard): Extension<super::LoginGuard>,
     State(deps): State<ServerDeps>,
     Extension(session): Extension<Session>,

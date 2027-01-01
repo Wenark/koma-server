@@ -56,7 +56,7 @@ async fn resolve_user(parts: &Parts, state: &OpdsDeps) -> OpdsResult<UserType> {
     if let Some(resolved) = parts.extensions.get::<crate::server::ResolvedUser>() {
         return match resolved.0 {
             UserType::Visitor => Err(OpdsError::Unauthorized),
-            user => Ok(user),
+            user @ (UserType::Admin { .. } | UserType::User { .. }) => Ok(user),
         };
     }
     let conn = db::connect(&state.db).await?;
@@ -81,7 +81,7 @@ async fn resolve_user(parts: &Parts, state: &OpdsDeps) -> OpdsResult<UserType> {
     .await
     {
         UserType::Visitor => Err(OpdsError::Unauthorized),
-        user => Ok(user),
+        user @ (UserType::Admin { .. } | UserType::User { .. }) => Ok(user),
     }
 }
 

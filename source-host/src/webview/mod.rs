@@ -6,6 +6,7 @@ mod guard;
 mod interactive;
 mod session;
 
+pub use crate::wasm_v4::Session as WasmSession;
 pub use config::WebViewConfig;
 pub use interactive::{InteractiveEvent, InteractiveEvents, InteractiveSession};
 pub use session::CdpWebView;
@@ -14,6 +15,8 @@ pub use session::CdpWebView;
 pub enum WebViewError {
     #[error("WebView is disabled (enable server.kcefEnabled)")]
     Disabled,
+    #[error("WebView worker failed: {0}")]
+    Worker(#[source] tokio::task::JoinError),
     #[error("No Chromium browser found. Set KOMA_WEBVIEW_BROWSER_PATH or KOMA_WEBVIEW_CDP_URL")]
     NoBrowser,
     #[error("WebView blocked navigation to {0}")]
@@ -34,6 +37,30 @@ pub enum WebViewError {
     Regex(#[from] regex::Error),
     #[error(transparent)]
     Source(#[from] crate::SourceError),
+}
+
+impl<T> From<tokio::sync::mpsc::error::SendError<T>> for WebViewError {
+    fn from(_: tokio::sync::mpsc::error::SendError<T>) -> Self {
+        Self::Disconnected
+    }
+}
+
+impl From<tokio::sync::AcquireError> for WebViewError {
+    fn from(_: tokio::sync::AcquireError) -> Self {
+        Self::Disconnected
+    }
+}
+
+impl From<tokio::sync::oneshot::error::RecvError> for WebViewError {
+    fn from(_: tokio::sync::oneshot::error::RecvError) -> Self {
+        Self::Disconnected
+    }
+}
+
+impl From<tokio::sync::watch::error::RecvError> for WebViewError {
+    fn from(_: tokio::sync::watch::error::RecvError) -> Self {
+        Self::Disconnected
+    }
 }
 
 impl From<WebViewError> for crate::SourceError {

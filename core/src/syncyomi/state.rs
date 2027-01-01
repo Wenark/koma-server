@@ -80,6 +80,7 @@ impl SyncPrefsStore {
             Self::save_locked(&mut next)?;
             *guard = next;
         }
+        drop(guard);
         Ok(output)
     }
 
@@ -523,18 +524,12 @@ fn normalize_stored_host(host: &str) -> &str {
 }
 
 fn endpoint_fingerprint(normalized_host: &str, api_key: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hasher = Sha256::new();
     hasher.update(normalized_host.as_bytes());
     hasher.update(b"\0");
     hasher.update(api_key.as_bytes());
     let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    out
+    hex::encode(digest)
 }
 
 fn reset_endpoint_state_locked(prefs: &mut SharedPrefs, user_id: i32) {
