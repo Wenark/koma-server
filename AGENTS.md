@@ -6,7 +6,7 @@ Open work and claims: `docs/MAP.md`. Decisions: ADRs in `docs/DECISIONS.md` are 
 - **Do not loosen lints:** never weaken `Cargo.toml`, `clippy.toml`, `pyproject.toml`, or add `#[allow(...)]` to silence checks. New crates must set `[lints] workspace = true`.
 - **Error handling:** do not silently drop `Result`s (`let _ = ...`, `.ok()`, `.unwrap_or_default()`) on stateful/persistence paths, and propagate typed errors (`?` / `Error::from`) instead of erasing to `String`.
 - **Async hygiene:** no blocking I/O (`std::fs`, sync config/prefs writes, `std::thread::sleep`) in `async fn`; use `tokio::fs` or `spawn_blocking`.
-- **Rust.** No `unsafe`. Keep functions under 100 lines. No production `unwrap`, `expect`, or `panic!`. Use `cargo add` and `cargo remove` for dependencies.
+- **Rust.** No `unsafe`. Keep functions under 100 lines. No production `unwrap`, `expect`, or `panic!`. 
 - **Python.** Use Ruff and ty exclusively. No mypy or Pyright.
 
 ## Known Toolchain & Crate Gotchas
