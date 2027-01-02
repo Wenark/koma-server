@@ -49,7 +49,7 @@ fn temp_dir(label: &str) -> PathBuf {
         "koma-syncyomi-test-{label}-{}",
         uuid::Uuid::new_v4()
     ));
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -133,7 +133,7 @@ async fn spawn_mock_server(router: Router) -> (String, tokio::task::JoinHandle<(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
+        axum::serve(listener, router).await.unwrap();
     });
     (format!("http://{addr}"), handle)
 }
@@ -290,8 +290,14 @@ fn preserves_migrated_sync_xml_and_isolates_on_host_or_key_change() {
     );
     assert_eq!(store.sync_cursor(1), 0);
     assert_eq!(store.last_etag(1), "");
-    assert_eq!(store.pending_deleted_categories(1), [] as [String; 0]);
-    assert_eq!(store.pending_deleted_chapters(1), [] as [DeletionItem; 0]);
+    assert_eq!(
+        store.pending_deleted_categories(1),
+        <[String; 0]>::default()
+    );
+    assert_eq!(
+        store.pending_deleted_chapters(1),
+        <[DeletionItem; 0]>::default()
+    );
     assert_eq!(
         store.device_id(1).unwrap(),
         "11111111-2222-3333-4444-555555555555"
@@ -307,9 +313,15 @@ fn preserves_migrated_sync_xml_and_isolates_on_host_or_key_change() {
             .ensure_endpoint(1, "https://other.example", "key-b")
             .unwrap()
     );
-    assert_eq!(store.pending_deleted_categories(1), [] as [String; 0]);
-    assert_eq!(store.pending_tracker_unlinks(1), [] as [DeletionItem; 0]);
-    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        store.pending_deleted_categories(1),
+        <[String; 0]>::default()
+    );
+    assert_eq!(
+        store.pending_tracker_unlinks(1),
+        <[DeletionItem; 0]>::default()
+    );
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
@@ -347,7 +359,7 @@ async fn backup_imported_sync_config_requires_explicit_reenable() {
         settings::value(&conn, 1, enabled_setting).await.unwrap(),
         json!(false)
     );
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 async fn query_i64(conn: &Connection, sql: &str) -> i64 {
@@ -532,7 +544,7 @@ async fn tombstones_preserve_newer_edits_downloads_and_shared_data() {
         .await,
         5
     );
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[derive(Default)]
@@ -667,32 +679,60 @@ fn build_v2_mock_router(state: Arc<V2MockState>) -> Router {
 fn assert_v2_full_sync_requests(state: &V2MockState) {
     let del_payloads = state.deletions_received.lock().unwrap();
     assert_eq!(del_payloads.len(), 1);
-    let items = del_payloads[0]["items"].as_array().unwrap();
+    let items = del_payloads
+        .first()
+        .unwrap()
+        .get("items")
+        .unwrap()
+        .as_array()
+        .unwrap();
     assert_eq!(items.len(), 2);
+    drop(del_payloads);
 
     let merge_hdrs = state.merge_headers.lock().unwrap();
     assert_eq!(merge_hdrs.len(), 3);
     assert_eq!(
-        merge_hdrs[0].get("x-sync-part").map(String::as_str),
+        merge_hdrs
+            .first()
+            .unwrap()
+            .get("x-sync-part")
+            .map(String::as_str),
         Some("0/3")
     );
     assert_eq!(
-        merge_hdrs[1].get("x-sync-part").map(String::as_str),
+        merge_hdrs
+            .get(1)
+            .unwrap()
+            .get("x-sync-part")
+            .map(String::as_str),
         Some("1/3")
     );
     assert_eq!(
-        merge_hdrs[2].get("x-sync-part").map(String::as_str),
+        merge_hdrs
+            .get(2)
+            .unwrap()
+            .get("x-sync-part")
+            .map(String::as_str),
         Some("2/3")
     );
     assert_eq!(
-        merge_hdrs[0]
+        merge_hdrs
+            .first()
+            .unwrap()
             .get("x-sync-known-trackers")
             .map(String::as_str),
         Some("1-5,7,11")
     );
-    assert!(merge_hdrs[0].contains_key("x-sync-known-fields"));
+    assert!(
+        merge_hdrs
+            .first()
+            .unwrap()
+            .contains_key("x-sync-known-fields")
+    );
     assert_eq!(
-        merge_hdrs[0]
+        merge_hdrs
+            .first()
+            .unwrap()
             .get("x-sync-deleted-categories")
             .map(String::as_str),
         Some("888")
@@ -703,14 +743,23 @@ fn assert_v2_delta_sync_headers(state: &V2MockState) {
     let delta_hdrs = state.merge_headers.lock().unwrap();
     assert_eq!(delta_hdrs.len(), 1);
     assert_eq!(
-        delta_hdrs[0].get("x-sync-full").map(String::as_str),
+        delta_hdrs
+            .first()
+            .unwrap()
+            .get("x-sync-full")
+            .map(String::as_str),
         Some("false")
     );
     assert_eq!(
-        delta_hdrs[0].get("x-sync-cursor").map(String::as_str),
+        delta_hdrs
+            .first()
+            .unwrap()
+            .get("x-sync-cursor")
+            .map(String::as_str),
         Some("10")
     );
-    assert!(!delta_hdrs[0].contains_key("x-sync-part"));
+    assert!(!delta_hdrs.first().unwrap().contains_key("x-sync-part"));
+    drop(delta_hdrs);
 }
 
 #[tokio::test]
@@ -742,15 +791,15 @@ async fn v2_multipart_full_delta_deletions_and_retries() {
     assert_eq!(runtime.prefs().sync_cursor(1), 10);
     assert_eq!(
         runtime.prefs().pending_deleted_categories(1),
-        [] as [String; 0]
+        <[String; 0]>::default()
     );
     assert_eq!(
         runtime.prefs().pending_deleted_chapters(1),
-        [] as [DeletionItem; 0]
+        <[DeletionItem; 0]>::default()
     );
     assert_eq!(
         runtime.prefs().pending_tracker_unlinks(1),
-        [] as [DeletionItem; 0]
+        <[DeletionItem; 0]>::default()
     );
     assert_v2_full_sync_requests(&state);
 
@@ -773,7 +822,7 @@ async fn v2_multipart_full_delta_deletions_and_retries() {
 
     scope.cancel();
     server_handle.abort();
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
@@ -867,7 +916,7 @@ async fn v1_etag_412_remerge_and_first_sync_parity() {
 
     scope.cancel();
     server_handle.abort();
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
@@ -910,6 +959,7 @@ async fn invalid_credentials_fail_without_retry_and_updater_continues() {
     let result = updater
         .add_categories_to_update_queue(1, Vec::new(), Some(true), false, false)
         .await;
+    drop(updater);
     assert!(result.is_ok());
     assert_eq!(probe_calls.load(Ordering::SeqCst), 1);
     let status = runtime.sync_states().last_sync_state(1).unwrap();
@@ -924,7 +974,7 @@ async fn invalid_credentials_fail_without_retry_and_updater_continues() {
 
     scope.cancel();
     server_handle.abort();
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
@@ -990,7 +1040,7 @@ async fn overlap_exclusion_and_cursor_not_advanced_on_restore_failure() {
 
     scope.cancel();
     server_handle.abort();
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
@@ -1048,7 +1098,7 @@ async fn dirty_version_tracking_on_first_user_writes() {
         .unwrap();
     assert_eq!(ch_ver, 1);
 
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
@@ -1107,7 +1157,7 @@ async fn periodic_scheduler_triggers_and_updates_on_settings_change() {
 
     scope.cancel();
     server_handle.abort();
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]

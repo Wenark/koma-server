@@ -84,7 +84,9 @@ fn install_panic_hook() {
             |loc| format!("{}:{}", loc.file(), loc.line()),
         );
         let content = format!("panic at {location}: {message}\n");
-        let _ = std::fs::write(log_path, content);
+        if let Err(error) = std::fs::write(log_path, content) {
+            eprintln!("Warning: failed to write crash.log: {error}");
+        }
     }));
 }
 

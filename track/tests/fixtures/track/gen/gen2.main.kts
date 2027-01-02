@@ -85,15 +85,15 @@ val offset = 32400
 val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 val dtFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ENGLISH)
 val mills = listOf(0L, 1L, -1L, 1583020800000L, 1583020799999L, -2208988800000L, 253402300799999L, 1234567890123L, 1583020800123L)
-sb.append("pub const DATE_FORMAT_CASES: &[(i64, i32, &str)] = &[\n")
+sb.append("pub(crate) const DATE_FORMAT_CASES: &[(i64, i32, &str)] = &[\n")
 for (ms in mills) sb.append("    (").append(grp(ms)).append(", ").append(offset).append(", \"").append(esc(dateFmt.format(Date(ms)))).append("\"),\n")
 sb.append("];\n\n")
-sb.append("pub const KITSU_DATE_FORMAT_CASES: &[(i64, i32, &str)] = &[\n")
+sb.append("pub(crate) const KITSU_DATE_FORMAT_CASES: &[(i64, i32, &str)] = &[\n")
 for (ms in mills) sb.append("    (").append(grp(ms)).append(", ").append(offset).append(", \"").append(esc(dtFmt.format(Date(ms)))).append("\"),\n")
 sb.append("];\n\n")
 
 val dateInputs = listOf("2020-01-01", "2020-1-5", "2020-13-40", "2020-00-00", "2020-02-30", "20201-1-1", "2020-123-1", "2020-01-999", "2020-01-01T00:00:00", "2020-01-0", "1970-01-01", "1969-12-31", "2020--1-1", " 2020-01-01", "")
-sb.append("pub const DATE_PARSE_CASES: &[(i32, &str, Option<i64>)] = &[\n")
+sb.append("pub(crate) const DATE_PARSE_CASES: &[(i32, &str, Option<i64>)] = &[\n")
 for (s in dateInputs) {
     val r = try { dateFmt.parse(s)?.time } catch (e: Throwable) { null }
     sb.append("    (").append(offset).append(", \"").append(esc(s)).append("\", ").append(if (r == null) "None" else "Some(" + grp(r) + ")").append("),\n")
@@ -101,7 +101,7 @@ for (s in dateInputs) {
 sb.append("];\n\n")
 
 val dtInputs = listOf("2020-01-01T00:00:00.000Z", "2020-01-01T25:70:99.9999Z", "2020-01-01T01:02:03.004Ztail", "2020-02-30T05:00:00.000Z", "2020-01-01T-1:00:00.000Z", "2020-01-01T00:00:00Z", "")
-sb.append("pub const KITSU_DATE_PARSE_CASES: &[(i32, &str, Option<i64>)] = &[\n")
+sb.append("pub(crate) const KITSU_DATE_PARSE_CASES: &[(i32, &str, Option<i64>)] = &[\n")
 for (s in dtInputs) {
     val r = try { dtFmt.parse(s)?.time } catch (e: Throwable) { null }
     sb.append("    (").append(offset).append(", \"").append(esc(s)).append("\", ").append(if (r == null) "None" else "Some(" + grp(r) + ")").append("),\n")
@@ -109,7 +109,7 @@ for (s in dtInputs) {
 sb.append("];\n\n")
 
 val strict = listOf(Triple(2020, 1, 1), Triple(2020, 2, 30), Triple(2020, 13, 1), Triple(2020, 0, 5), Triple(0, 1, 1), Triple(-5, 3, 4), Triple(2019, 12, 31))
-sb.append("pub const STRICT_DATE_CASES: &[StrictDateCase] = &[\n")
+sb.append("pub(crate) const STRICT_DATE_CASES: &[StrictDateCase] = &[\n")
 for ((y, m, d) in strict) {
     val v = try { java.time.LocalDate.of(y, m, d).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() } catch (e: Throwable) { null }
     sb.append("    (").append(offset).append(", Some(").append(y).append("), Some(").append(m).append("), Some(").append(d).append("), ").append(if (v == null) "None" else "Some(" + grp(v) + ")").append("),\n")
@@ -118,7 +118,7 @@ sb.append("    (").append(offset).append(", None, Some(1), Some(1), None),\n")
 sb.append("];\n\n")
 
 val htmlInputs = listOf("<i>Hello</i> <b>world</b>", "line1<br>line2<br/>line3<br />line4", "a &amp; b &quot;q&quot; &#39;s&#39; &lt;x&gt; &mdash; &#x1F600; &nbsp;", "  spaced   text  \n newline ", "<script>var x=1;</script>visible", "<!-- c -->after", "&unknown; &amp", "日本語 😀 <b>太字</b>", "x  <b>  y  </b>  z", "")
-sb.append("pub const HTML_CASES: &[(&str, &str)] = &[\n")
+sb.append("pub(crate) const HTML_CASES: &[(&str, &str)] = &[\n")
 for (s in htmlInputs) {
     val r = with(Track) { s.htmlDecode() }
     sb.append("    (\"").append(esc(s)).append("\", \"").append(esc(r)).append("\"),\n")
@@ -172,12 +172,12 @@ val findBody = buildJsonObject {
 }.toString()
 val userBody = buildJsonObject { put("query", anilistQueries[5]) }.toString()
 
-sb.append("pub const ANILIST_REQUEST_CASES: &[&str] = &[\n")
+sb.append("pub(crate) const ANILIST_REQUEST_CASES: &[&str] = &[\n")
 for (b in listOf(addBody, updateBody, deleteBody, searchBody, findBody, userBody)) {
     sb.append("    \"").append(esc(b)).append("\",\n")
 }
 sb.append("];\n\n")
-sb.append("pub const ANILIST_URLS: &[&str] = &[\n")
+sb.append("pub(crate) const ANILIST_URLS: &[&str] = &[\n")
 sb.append("    \"").append(esc(AnilistApi.authUrl().toString())).append("\",\n")
 sb.append("    \"").append(esc(AnilistApi.mangaUrl(123456))).append("\",\n")
 sb.append("];\n\n")
@@ -192,7 +192,7 @@ fun toMyAnimeListStatusOf(st: Int): String? = when (st) {
     else -> null
 }
 
-sb.append("pub const MAL_URLS: &[&str] = &[\n")
+sb.append("pub(crate) const MAL_URLS: &[&str] = &[\n")
 val malSearch = "https://api.myanimelist.net/v2/manga".toUri().buildUpon()
     .appendQueryParameter("q", "a b&c=d/é😀".take(64)).appendQueryParameter("nsfw", "true").build().toString()
 val malDetails = "https://api.myanimelist.net/v2/manga".toUri().buildUpon().appendPath("123456")
@@ -221,7 +221,7 @@ val malTokenBody = formBody(
     "code_verifier" to "verifier-_",
     "grant_type" to "authorization_code"
 )
-sb.append("pub const MAL_FORM_CASES: &[&str] = &[\n")
+sb.append("pub(crate) const MAL_FORM_CASES: &[&str] = &[\n")
 for (b in listOf(malUpdateBody, malTokenBody)) sb.append("    \"").append(esc(b)).append("\",\n")
 sb.append("];\n\n")
 
@@ -255,10 +255,10 @@ val kitsuUpdate = buildJsonObject {
         }
     }
 }.toString()
-sb.append("pub const KITSU_BODY_CASES: &[&str] = &[\n")
+sb.append("pub(crate) const KITSU_BODY_CASES: &[&str] = &[\n")
 for (b in listOf(kitsuAdd, kitsuUpdate)) sb.append("    \"").append(esc(b)).append("\",\n")
 sb.append("];\n\n")
-sb.append("pub const KITSU_URLS: &[&str] = &[\n")
+sb.append("pub(crate) const KITSU_URLS: &[&str] = &[\n")
 val kFind = "https://kitsu.app/api/edge/library-entries".toUri().buildUpon()
     .encodedQuery("filter[manga_id]=123456&filter[user_id]=42").appendQueryParameter("include", "manga").build().toString()
 val kGet = "https://kitsu.app/api/edge/library-entries".toUri().buildUpon()
@@ -266,7 +266,7 @@ val kGet = "https://kitsu.app/api/edge/library-entries".toUri().buildUpon()
 val kUser = "https://kitsu.app/api/edge/users".toUri().buildUpon().encodedQuery("filter[self]=true").build().toString()
 for (u in listOf(KitsuApi.mangaUrl(123456), kFind, kGet, kUser)) sb.append("    \"").append(esc(u)).append("\",\n")
 sb.append("];\n")
-sb.append("pub const KITSU_FORM_CASES: &[&str] = &[\n")
+sb.append("pub(crate) const KITSU_FORM_CASES: &[&str] = &[\n")
 val kLogin = formBody(
     "username" to "user name/é", "password" to "p@ss word", "grant_type" to "password",
     "client_id" to "dd031b32d2f56c990b1425efe6c42ad847e7fe3ab46bf1299f05ecd856bdb7dd",

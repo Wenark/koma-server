@@ -50,7 +50,7 @@ impl Field {
     fn user_order(&self) -> Option<u8> {
         match self.scope {
             Scope::User(index) => Some(index),
-            _ => None,
+            Scope::Server | Scope::Hidden => None,
         }
     }
 

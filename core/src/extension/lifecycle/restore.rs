@@ -129,9 +129,10 @@ mod tests {
         assert_eq!(pinned, vec!["http://127.0.0.1:1/pinned/index.json"]);
 
         let installed = restore_missing(&conn, &registry, &[(12345, "Missing".to_owned())]).await;
+        drop(registry);
         assert_eq!(installed, 0);
 
         database.shutdown().await;
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::remove_test_dir(&dir);
     }
 }

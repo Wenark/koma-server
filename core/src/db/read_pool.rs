@@ -44,7 +44,7 @@ impl ReadPool {
         let permit = Arc::clone(&self.permits)
             .acquire_owned()
             .await
-            .map_err(|_| Error::Misuse("database read pool is closed".to_owned()))?;
+            .map_err(|error| Error::Misuse(format!("database read pool is closed: {error}")))?;
         let conn = self
             .idle
             .lock()

@@ -166,49 +166,68 @@ impl Running {
             .await?;
         self.monitor.spawn(async move {
             while let Some(event) = events.recv().await {
-                let params = &event["params"];
-                if event["method"] == "Target.targetDestroyed" {
-                    if let Some(id) = params["targetId"].as_str() {
+                let params = event.get("params").unwrap_or(&serde_json::Value::Null);
+                if event.get("method").and_then(serde_json::Value::as_str)
+                    == Some("Target.targetDestroyed")
+                {
+                    if let Some(id) = params.get("targetId").and_then(serde_json::Value::as_str) {
                         created.lock().await.remove(id);
                     }
                     continue;
                 }
-                if event["method"] != "Target.attachedToTarget" {
+                if event.get("method").and_then(serde_json::Value::as_str)
+                    != Some("Target.attachedToTarget")
+                {
                     continue;
                 }
-                let info = &params["targetInfo"];
-                let Some(id) = info["targetId"].as_str() else {
+                let info = params.get("targetInfo").unwrap_or(&serde_json::Value::Null);
+                let Some(id) = info.get("targetId").and_then(serde_json::Value::as_str) else {
                     continue;
                 };
                 let sender = created.lock().await.remove(id);
-                if context
-                    .as_ref()
-                    .is_some_and(|ctx| info["browserContextId"] != *ctx)
-                {
-                    if let Some(session) = params["sessionId"].as_str() {
-                        let _ = cdp
+                if context.as_ref().is_some_and(|ctx| {
+                    info.get("browserContextId")
+                        .and_then(serde_json::Value::as_str)
+                        != Some(ctx.as_str())
+                }) {
+                    if let Some(session) =
+                        params.get("sessionId").and_then(serde_json::Value::as_str)
+                    {
+                        if let Err(error) = cdp
                             .call(Some(session), "Runtime.runIfWaitingForDebugger", json!({}))
-                            .await;
-                        let _ = cdp
+                            .await
+                        {
+                            eprintln!("browser: Runtime.runIfWaitingForDebugger failed: {error}");
+                        }
+                        if let Err(error) = cdp
                             .call(
                                 None,
                                 "Target.detachFromTarget",
                                 json!({"sessionId":session}),
                             )
-                            .await;
+                            .await
+                        {
+                            eprintln!("browser: Target.detachFromTarget failed: {error}");
+                        }
                     }
                 } else if let Some(sender) = sender {
-                    if let Some(session) = params["sessionId"].as_str() {
-                        let _ = sender.send(session.to_owned());
+                    if let Some(session) =
+                        params.get("sessionId").and_then(serde_json::Value::as_str)
+                    {
+                        drop(sender.send(session.to_owned()));
                     }
-                } else if params["waitingForDebugger"] == true
-                    || info["type"] != "page"
-                    || info["url"] != "about:blank"
-                    || info.get("openerId").is_some()
-                {
-                    let _ = cdp
+                } else if (params
+                    .get("waitingForDebugger")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                    || info.get("type").and_then(serde_json::Value::as_str) != Some("page")
+                    || info.get("url").and_then(serde_json::Value::as_str) != Some("about:blank")
+                    || info.get("openerId").is_some())
+                    && let Err(error) = cdp
                         .call(None, "Target.closeTarget", json!({"targetId":id}))
-                        .await;
+                        .await
+                {
+                    eprintln!("browser: Target.closeTarget failed: {error}");
                 }
             }
         });
@@ -231,7 +250,12 @@ impl Running {
     async fn stop(mut self) -> Result<()> {
         if let Some(mut child) = self.child.take() {
             let grace = Duration::from_secs(3);
-            let _ = timeout(grace, self.cdp.call(None, "Browser.close", json!({}))).await;
+            if !matches!(
+                timeout(grace, self.cdp.call(None, "Browser.close", json!({}))).await,
+                Ok(Ok(_))
+            ) {
+                eprintln!("browser: graceful close failed");
+            }
             if timeout(grace, child.wait()).await.is_err() {
                 child.kill().await?;
             }
@@ -250,7 +274,7 @@ pub(super) struct CdpBrowser {
 }
 
 impl CdpBrowser {
-    pub fn new(mut config: WebViewConfig) -> Arc<Self> {
+    pub(crate) fn new(mut config: WebViewConfig) -> Arc<Self> {
         config.max_concurrent_tabs = config.max_concurrent_tabs.clamp(1, Semaphore::MAX_PERMITS);
         Arc::new(Self {
             enabled: watch::Sender::new(config.enabled),
@@ -262,14 +286,11 @@ impl CdpBrowser {
         })
     }
 
-    pub async fn acquire(self: &Arc<Self>) -> Result<Lease> {
+    pub(crate) async fn acquire(self: &Arc<Self>) -> Result<Lease> {
         if !*self.enabled.borrow() {
             return Err(WebViewError::Disabled);
         }
-        let permit = Arc::clone(&self.tabs)
-            .acquire_owned()
-            .await
-            .map_err(|_| WebViewError::Disconnected)?;
+        let permit = Arc::clone(&self.tabs).acquire_owned().await?;
         let mut running = self.running.lock().await;
         if !*self.enabled.borrow() {
             return Err(WebViewError::Disabled);
@@ -296,11 +317,11 @@ impl CdpBrowser {
         })
     }
 
-    pub fn cancel_sessions(&self) {
+    pub(crate) fn cancel_sessions(&self) {
         self.cancel.send_replace(CancellationToken::new()).cancel();
     }
 
-    pub async fn clear(
+    pub(crate) async fn clear(
         &self,
         http: &crate::HostHttp,
         cache: Option<&std::path::Path>,
@@ -335,11 +356,12 @@ impl CdpBrowser {
                 return Err(err.into());
             }
         }
+        drop(running);
         Ok(())
     }
 
     #[cfg(test)]
-    pub async fn running(&self) -> bool {
+    pub(crate) async fn running(&self) -> bool {
         self.running.lock().await.is_some()
     }
 }
@@ -375,8 +397,9 @@ impl Drop for Lease {
                 if browser.generation.load(Ordering::SeqCst) == generation
                     && browser.tabs.available_permits() == browser.config.max_concurrent_tabs
                     && let Some(old) = running.take()
+                    && let Err(error) = old.stop().await
                 {
-                    let _ = old.stop().await;
+                    eprintln!("browser: stop failed: {error}");
                 }
             });
         }

@@ -14,7 +14,7 @@ pub(crate) fn kotlin_trim(value: &str) -> &str {
 
 #[must_use]
 pub fn encode_for_opds_url(value: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {
@@ -23,9 +23,7 @@ pub fn encode_for_opds_url(value: &str) -> String {
                 out.push(char::from(byte));
             }
             _ => {
-                out.push('%');
-                out.push(char::from(HEX[usize::from(byte >> 4)]));
-                out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+                assert!(write!(out, "%{byte:02X}").is_ok());
             }
         }
     }
@@ -64,13 +62,11 @@ pub fn format_source_name(name: &str, lang: Option<&str>) -> String {
 
 fn increment(digits: &str) -> String {
     let mut bytes = digits.as_bytes().to_vec();
-    let mut index = bytes.len();
-    while index > 0 {
-        index -= 1;
-        if bytes[index] == b'9' {
-            bytes[index] = b'0';
+    for digit in bytes.iter_mut().rev() {
+        if *digit == b'9' {
+            *digit = b'0';
         } else {
-            bytes[index] += 1;
+            *digit += 1;
             return String::from_utf8_lossy(&bytes).into_owned();
         }
     }
@@ -116,10 +112,6 @@ const DECIMAL_UNITS: [(i64, &str); 4] = [
     (1_000, "KB"),
 ];
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "the original divides the Long size by a Double threshold"
-)]
 #[must_use]
 pub fn format_file_size_for_opds(binary: bool, size: i64, format_locale: &Locale) -> String {
     let units: &[(i64, &str)] = if binary {
@@ -130,7 +122,8 @@ pub fn format_file_size_for_opds(binary: bool, size: i64, format_locale: &Locale
     let separator = format_locale.decimal_separator();
     for (threshold, unit) in units {
         if size >= *threshold {
-            let value = size as f64 / *threshold as f64;
+            let value = num_traits::ToPrimitive::to_f64(&size).unwrap_or(f64::NAN)
+                / num_traits::ToPrimitive::to_f64(threshold).unwrap_or(f64::NAN);
             return format!("{} {unit}", format_two_decimals(value, separator));
         }
     }
@@ -150,10 +143,10 @@ mod tests {
     fn url_encoding_matches_the_original() {
         let data = include_str!("../../tests/fixtures/opds/url-encode.tsv");
         for row in rows(data) {
-            let input = unhex(&row[0]);
+            let input = unhex(row.first().unwrap());
             assert_eq!(
                 encode_for_opds_url(&input),
-                unhex(&row[1]),
+                unhex(row.get(1).unwrap()),
                 "input {input:?}"
             );
         }
@@ -163,8 +156,12 @@ mod tests {
     fn xml_escaping_matches_the_original() {
         let data = include_str!("../../tests/fixtures/opds/escape-xml.tsv");
         for row in rows(data) {
-            let input = unhex(&row[0]);
-            assert_eq!(escape_xml(&input), unhex(&row[1]), "input {input:?}");
+            let input = unhex(row.first().unwrap());
+            assert_eq!(
+                escape_xml(&input),
+                unhex(row.get(1).unwrap()),
+                "input {input:?}"
+            );
         }
     }
 
@@ -172,15 +169,15 @@ mod tests {
     fn source_names_match_the_original() {
         let data = include_str!("../../tests/fixtures/opds/source-name.tsv");
         for row in rows(data) {
-            let name = unhex(&row[0]);
-            let lang = if row[1] == "-" {
+            let name = unhex(row.first().unwrap());
+            let lang = if *row.get(1).unwrap() == "-" {
                 None
             } else {
-                Some(unhex(&row[1]))
+                Some(unhex(row.get(1).unwrap()))
             };
             assert_eq!(
                 format_source_name(&name, lang.as_deref()),
-                unhex(&row[2]),
+                unhex(row.get(2).unwrap()),
                 "name {name:?} lang {lang:?}"
             );
         }
@@ -190,14 +187,14 @@ mod tests {
     fn file_sizes_match_the_original() {
         let data = include_str!("../../tests/fixtures/opds/file-size.tsv");
         for row in rows(data) {
-            let locale = Locale::for_language_tag(&row[0]);
-            let binary = row[1] == "1";
-            let size: i64 = row[2].parse().unwrap();
+            let locale = Locale::for_language_tag(row.first().unwrap());
+            let binary = *row.get(1).unwrap() == "1";
+            let size: i64 = row.get(2).unwrap().parse().unwrap();
             assert_eq!(
                 format_file_size_for_opds(binary, size, &locale),
-                unhex(&row[3]),
+                unhex(row.get(3).unwrap()),
                 "locale {} binary {binary} size {size}",
-                row[0]
+                *row.first().unwrap()
             );
         }
     }
@@ -206,12 +203,12 @@ mod tests {
     fn decimal_separators_match_the_original() {
         let data = include_str!("../../tests/fixtures/opds/decimal-separator.tsv");
         for row in rows(data) {
-            let locale = Locale::for_language_tag(&unhex(&row[0]));
+            let locale = Locale::for_language_tag(&unhex(row.first().unwrap()));
             assert_eq!(
                 locale.decimal_separator().to_string(),
-                unhex(&row[1]),
+                unhex(row.get(1).unwrap()),
                 "locale {}",
-                unhex(&row[0])
+                unhex(row.first().unwrap())
             );
         }
     }

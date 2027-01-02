@@ -148,8 +148,9 @@ async fn connection_pragmas_round_trip() {
 #[tokio::test]
 async fn analyze_records_statistics_and_checkpoint_truncates_wal() {
     let path = db_path("maintenance");
-    let db = open(path.to_str().unwrap()).await.unwrap();
-    let conn = connect(&db).await.unwrap();
+    let conn = connect(&open(path.to_str().unwrap()).await.unwrap())
+        .await
+        .unwrap();
     run(&conn, MANGA_AND_CHAPTER).await;
     run(&conn, "ANALYZE").await;
     assert_eq!(
@@ -167,11 +168,12 @@ async fn analyze_records_statistics_and_checkpoint_truncates_wal() {
 }
 
 async fn trigger_schema(migrated: bool) -> Connection {
-    let db = Builder::new_local(":memory:").build().await.unwrap();
-    let conn = connect(&db).await.unwrap();
+    let conn = connect(&Builder::new_local(":memory:").build().await.unwrap())
+        .await
+        .unwrap();
     run(&conn, SCHEMA).await;
     if migrated {
-        run(&conn, MIGRATIONS[1]).await;
+        run(&conn, MIGRATIONS.get(1).unwrap()).await;
     }
     run(&conn, MANGA_AND_CHAPTER).await;
     conn

@@ -1,4 +1,4 @@
-pub struct ExpectedManga {
+pub(crate) struct ExpectedManga {
     pub title: &'static str,
     pub url: &'static str,
     pub thumbnail: Option<&'static str>,
@@ -9,7 +9,7 @@ pub struct ExpectedManga {
     pub status: i32,
 }
 
-pub struct SearchCase {
+pub(crate) struct SearchCase {
     pub name: &'static str,
     pub filter: &'static str,
     pub query: &'static str,
@@ -17,7 +17,7 @@ pub struct SearchCase {
     pub mangas: &'static [ExpectedManga],
 }
 
-pub const SEARCH_CASES: &[SearchCase] = &[
+pub(crate) const SEARCH_CASES: &[SearchCase] = &[
     SearchCase { name: "popular_asc", filter: "popular_asc", query: "", has_next_page: false, mangas: &[ExpectedManga { title: "ALPHA 1", url: "ALPHA 1", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "alpha 10", url: "alpha 10", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Alpha 2", url: "Alpha 2", thumbnail: Some("Alpha 2/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Archive Meta", url: "Archive Meta", thumbnail: Some("Archive Meta/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Cover Edge", url: "Cover Edge", thumbnail: Some("Cover Edge/cover"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Cover Update", url: "Cover Update", thumbnail: Some("Cover Update/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Empty Manga", url: "Empty Manga", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Epub", url: "Epub", thumbnail: Some("Epub/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Fixture A", url: "Fixture A", thumbnail: Some("Fixture A/cover.png"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Fixture B", url: "Fixture B", thumbnail: Some("Fixture B/cover.png"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Format", url: "Format", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Invalid JSON", url: "Invalid JSON", thumbnail: Some("Invalid JSON/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Legacy", url: "Legacy", thumbnail: Some("Legacy/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Metadata", url: "Metadata", thumbnail: Some("Metadata/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Mixed Pages", url: "Mixed Pages", thumbnail: Some("Mixed Pages/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Noxml", url: "Noxml", thumbnail: Some("Noxml/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Rar", url: "Rar", thumbnail: Some("Rar/cover.png"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Unicode \u{3a9} \u{6f2b}\u{753b} \u{1f38c}", url: "Unicode \u{3a9} \u{6f2b}\u{753b} \u{1f38c}", thumbnail: Some("Unicode \u{3a9} \u{6f2b}\u{753b} \u{1f38c}/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Zeta", url: "Zeta", thumbnail: Some("Zeta/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Zip Pages", url: "Zip Pages", thumbnail: Some("Zip Pages/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }] },
     SearchCase { name: "latest_update", filter: "latest", query: "", has_next_page: false, mangas: &[ExpectedManga { title: "alpha 10", url: "alpha 10", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Rar", url: "Rar", thumbnail: Some("Rar/cover.png"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Format", url: "Format", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Fixture B", url: "Fixture B", thumbnail: Some("Fixture B/cover.png"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Fixture A", url: "Fixture A", thumbnail: Some("Fixture A/cover.png"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Empty Manga", url: "Empty Manga", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Cover Edge", url: "Cover Edge", thumbnail: Some("Cover Edge/cover"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "ALPHA 1", url: "ALPHA 1", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Alpha 2", url: "Alpha 2", thumbnail: Some("Alpha 2/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Archive Meta", url: "Archive Meta", thumbnail: Some("Archive Meta/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Cover Update", url: "Cover Update", thumbnail: Some("Cover Update/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Epub", url: "Epub", thumbnail: Some("Epub/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Invalid JSON", url: "Invalid JSON", thumbnail: Some("Invalid JSON/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Legacy", url: "Legacy", thumbnail: Some("Legacy/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Metadata", url: "Metadata", thumbnail: Some("Metadata/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Mixed Pages", url: "Mixed Pages", thumbnail: Some("Mixed Pages/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Noxml", url: "Noxml", thumbnail: Some("Noxml/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Unicode \u{3a9} \u{6f2b}\u{753b} \u{1f38c}", url: "Unicode \u{3a9} \u{6f2b}\u{753b} \u{1f38c}", thumbnail: Some("Unicode \u{3a9} \u{6f2b}\u{753b} \u{1f38c}/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Zeta", url: "Zeta", thumbnail: Some("Zeta/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Zip Pages", url: "Zip Pages", thumbnail: Some("Zip Pages/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }] },
     SearchCase { name: "latest_explicit", filter: "latest", query: "", has_next_page: false, mangas: &[ExpectedManga { title: "alpha 10", url: "alpha 10", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Rar", url: "Rar", thumbnail: Some("Rar/cover.png"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Format", url: "Format", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Fixture B", url: "Fixture B", thumbnail: Some("Fixture B/cover.png"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Fixture A", url: "Fixture A", thumbnail: Some("Fixture A/cover.png"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Empty Manga", url: "Empty Manga", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Cover Edge", url: "Cover Edge", thumbnail: Some("Cover Edge/cover"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "ALPHA 1", url: "ALPHA 1", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Alpha 2", url: "Alpha 2", thumbnail: Some("Alpha 2/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Archive Meta", url: "Archive Meta", thumbnail: Some("Archive Meta/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Cover Update", url: "Cover Update", thumbnail: Some("Cover Update/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Epub", url: "Epub", thumbnail: Some("Epub/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Invalid JSON", url: "Invalid JSON", thumbnail: Some("Invalid JSON/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Legacy", url: "Legacy", thumbnail: Some("Legacy/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Metadata", url: "Metadata", thumbnail: Some("Metadata/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Mixed Pages", url: "Mixed Pages", thumbnail: Some("Mixed Pages/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Noxml", url: "Noxml", thumbnail: Some("Noxml/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Unicode \u{3a9} \u{6f2b}\u{753b} \u{1f38c}", url: "Unicode \u{3a9} \u{6f2b}\u{753b} \u{1f38c}", thumbnail: Some("Unicode \u{3a9} \u{6f2b}\u{753b} \u{1f38c}/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Zeta", url: "Zeta", thumbnail: Some("Zeta/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }, ExpectedManga { title: "Zip Pages", url: "Zip Pages", thumbnail: Some("Zip Pages/cover.jpg"), author: None, artist: None, description: None, genre: None, status: 0 }] },
@@ -27,7 +27,7 @@ pub const SEARCH_CASES: &[SearchCase] = &[
     SearchCase { name: "query_empty_name", filter: "popular_asc", query: "  ", has_next_page: false, mangas: &[] },
 ];
 
-pub struct ExpectedChapter {
+pub(crate) struct ExpectedChapter {
     pub url: &'static str,
     pub name: &'static str,
     pub chapter_number_bits: u32,
@@ -35,12 +35,12 @@ pub struct ExpectedChapter {
     pub scanlator: Option<&'static str>,
 }
 
-pub struct ChapterCase {
+pub(crate) struct ChapterCase {
     pub manga_url: &'static str,
     pub chapters: &'static [ExpectedChapter],
 }
 
-pub const CHAPTER_CASES: &[ChapterCase] = &[
+pub(crate) const CHAPTER_CASES: &[ChapterCase] = &[
     ChapterCase { manga_url: "ALPHA 1", chapters: &[
     ] },
     ChapterCase { manga_url: "Alpha 2", chapters: &[
@@ -110,13 +110,13 @@ pub const CHAPTER_CASES: &[ChapterCase] = &[
     ] },
 ];
 
-pub struct PageCase {
+pub(crate) struct PageCase {
     pub chapter_url: &'static str,
     pub error: Option<&'static str>,
     pub pages: &'static [(usize, &'static str, &'static str)],
 }
 
-pub const PAGE_CASES: &[PageCase] = &[
+pub(crate) const PAGE_CASES: &[PageCase] = &[
     PageCase { chapter_url: "Mixed Pages/Chapter 1", error: None, pages: &[(0usize, "Mixed Pages/Chapter 1/2.png", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260826d697865642d32"), (1usize, "Mixed Pages/Chapter 1/10.png", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260826d697865642d3130"), (2usize, "Mixed Pages/Chapter 1/a2.png", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260826d697865642d6132"), (3usize, "Mixed Pages/Chapter 1/a10.png", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260826d697865642d613130"), (4usize, "Mixed Pages/Chapter 1/A.JPG", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260826d697865642d41"), (5usize, "Mixed Pages/Chapter 1/B.png", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260826d697865642d62"), (6usize, "Mixed Pages/Chapter 1/noext", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260826d697865642d6e6f657874"), (7usize, "Mixed Pages/Chapter 1/\u{3a9}.png", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260826d697865642d6f6d656761")] },
     PageCase { chapter_url: "Zip Pages/Chapter 1.zip", error: None, pages: &[(0usize, "", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260827a69702d32"), (1usize, "", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260827a69702d303130"), (2usize, "", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260827a69702d41"), (3usize, "", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260827a69702d62"), (4usize, "", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260827a69702d6e6f657874"), (5usize, "", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae4260827a69702d737562")] },
     PageCase { chapter_url: "Epub/Chapter 1.epub", error: None, pages: &[(0usize, "", "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae426082657075622d7a")] },
@@ -129,13 +129,13 @@ pub const PAGE_CASES: &[PageCase] = &[
     PageCase { chapter_url: "Format/missing.cbz", error: Some("Chapter not found"), pages: &[] },
 ];
 
-pub struct DetailCase {
+pub(crate) struct DetailCase {
     pub manga_url: &'static str,
     pub manga: ExpectedManga,
     pub files_after: &'static [&'static str],
 }
 
-pub const DETAIL_CASES: &[DetailCase] = &[
+pub(crate) const DETAIL_CASES: &[DetailCase] = &[
     DetailCase { manga_url: "Metadata", manga: ExpectedManga { title: "S\u{e9}ries \u{3a9}", url: "Metadata", thumbnail: None, author: Some("Writer A, Writer B"), artist: Some("Pen A,Pen B, Ink A, Col A, Let A, Cover A"), description: Some("R\u{e9}sum\u{e9} \u{1f38c}"), genre: Some("Action ,  Drama, Tag1 , Tag2, Cat1, Cat2"), status: 2 }, files_after: &["Chapter 1.cbz", "ComicInfo.xml"] },
     DetailCase { manga_url: "Legacy", manga: ExpectedManga { title: "Legacy Title \u{3a9}", url: "Legacy", thumbnail: None, author: Some("A"), artist: Some("B"), description: Some("D"), genre: Some("G1, G2"), status: 2 }, files_after: &["Chapter 1.cbz", "details.json"] },
     DetailCase { manga_url: "Invalid JSON", manga: ExpectedManga { title: "Invalid JSON", url: "Invalid JSON", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, files_after: &["Chapter 1.cbz", "details.json"] },
@@ -145,13 +145,13 @@ pub const DETAIL_CASES: &[DetailCase] = &[
     DetailCase { manga_url: "Epub", manga: ExpectedManga { title: "Epub", url: "Epub", thumbnail: None, author: None, artist: None, description: None, genre: None, status: 0 }, files_after: &[".noxml", "Chapter 1.epub", "Chapter 2.epub"] },
 ];
 
-pub struct SearchFileCase {
+pub(crate) struct SearchFileCase {
     pub manga_url: &'static str,
     pub files: &'static [&'static str],
     pub cover_hex: Option<&'static str>,
 }
 
-pub const SEARCH_FILES: &[SearchFileCase] = &[
+pub(crate) const SEARCH_FILES: &[SearchFileCase] = &[
     SearchFileCase { manga_url: "ALPHA 1", files: &["note.txt"], cover_hex: None },
     SearchFileCase { manga_url: "Alpha 2", files: &["Chapter -3.cbz", "Chapter 1 extras.cbz", "Chapter 1.234567890123456789.cbz", "Chapter 1.5.cbz", "Chapter 10.cbz", "Chapter 2.cbz", "Chapter 999999999999999999999999999999.cbz", "cover.jpg"], cover_hex: Some("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae426082616c706861322d70726563697365") },
     SearchFileCase { manga_url: "Archive Meta", files: &["Chapter 1.cbz", "cover.jpg"], cover_hex: Some("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffffff0300050001a5f645400000000049454e44ae426082617263686976652d6331") },
@@ -174,13 +174,13 @@ pub const SEARCH_FILES: &[SearchFileCase] = &[
     SearchFileCase { manga_url: "alpha 10", files: &["note.txt"], cover_hex: None },
 ];
 
-pub struct FormatCase {
+pub(crate) struct FormatCase {
     pub chapter_url: &'static str,
     pub format: Option<&'static str>,
     pub error: Option<&'static str>,
 }
 
-pub const FORMAT_CASES: &[FormatCase] = &[
+pub(crate) const FORMAT_CASES: &[FormatCase] = &[
     FormatCase { chapter_url: "Mixed Pages/Chapter 1", format: Some("directory"), error: None },
     FormatCase { chapter_url: "Zip Pages/Chapter 1.zip", format: Some("zip"), error: None },
     FormatCase { chapter_url: "Epub/Chapter 1.epub", format: Some("epub"), error: None },

@@ -22,53 +22,27 @@ fn split_sign(units: &[u16]) -> (bool, usize) {
     }
 }
 
-fn magnitude(units: &[u16], limit: u64) -> Result<u64, Error> {
-    if units.is_empty() {
-        return Err(Error::InvalidInteger);
+pub(crate) fn parse_int(text: &str) -> Result<i32, Error> {
+    match i32::try_from(parse_long(text)?) {
+        Ok(value) => Ok(value),
+        Err(_) => Err(Error::InvalidInteger),
     }
-    let mut value: u64 = 0;
-    for &unit in units {
-        let digit = decimal_digit(unit).ok_or(Error::InvalidInteger)?;
+}
+
+pub(crate) fn parse_long(text: &str) -> Result<i64, Error> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let (negative, start) = split_sign(&units);
+    let digits = units
+        .get(start..)
+        .filter(|digits| !digits.is_empty())
+        .ok_or(Error::InvalidInteger)?;
+    let mut value = 0_i64;
+    for &unit in digits {
+        let digit = i64::from(decimal_digit(unit).ok_or(Error::InvalidInteger)?);
         value = value
             .checked_mul(10)
-            .and_then(|current| current.checked_add(u64::from(digit)))
+            .and_then(|n| n.checked_add(if negative { -digit } else { digit }))
             .ok_or(Error::InvalidInteger)?;
-        if value > limit {
-            return Err(Error::InvalidInteger);
-        }
     }
     Ok(value)
-}
-
-pub fn parse_int(text: &str) -> Result<i32, Error> {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let (negative, start) = split_sign(&units);
-    let value = magnitude(
-        &units[start..],
-        u64::try_from(i32::MAX).unwrap_or(u64::MAX) + 1,
-    )?;
-    if negative {
-        let signed = i64::try_from(value).map_err(|_| Error::InvalidInteger)?;
-        i32::try_from(-signed).map_err(|_| Error::InvalidInteger)
-    } else {
-        i32::try_from(value).map_err(|_| Error::InvalidInteger)
-    }
-}
-
-pub fn parse_long(text: &str) -> Result<i64, Error> {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let (negative, start) = split_sign(&units);
-    let value = magnitude(
-        &units[start..],
-        u64::try_from(i64::MAX).unwrap_or(u64::MAX) + 1,
-    )?;
-    if negative {
-        if value == 1u64 << 63 {
-            return Ok(i64::MIN);
-        }
-        let signed = i64::try_from(value).map_err(|_| Error::InvalidInteger)?;
-        Ok(-signed)
-    } else {
-        i64::try_from(value).map_err(|_| Error::InvalidInteger)
-    }
 }

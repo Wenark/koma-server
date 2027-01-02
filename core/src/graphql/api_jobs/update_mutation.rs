@@ -147,8 +147,7 @@ impl UpdateMutation {
         input: UpdateStopInput,
     ) -> Result<UpdateStopPayload> {
         std::future::ready(()).await;
-        let updater = ctx.data::<Arc<Updater>>()?;
-        updater.reset();
+        ctx.data::<Arc<Updater>>()?.reset();
         Ok(UpdateStopPayload {
             client_mutation_id: input.client_mutation_id,
         })

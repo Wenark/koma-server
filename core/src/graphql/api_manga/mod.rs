@@ -5,11 +5,15 @@ pub mod manga_query;
 
 use std::str::FromStr;
 
-use async_graphql::{Error, Result};
+use async_graphql::Result;
 
-pub(crate) fn parse_cursor<T: FromStr>(raw: &str) -> Result<T> {
-    raw.parse::<T>()
-        .map_err(|_| Error::new(format!("For input string: \"{raw}\"")))
+pub(crate) fn parse_cursor<T: FromStr>(raw: &str) -> Result<T>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    raw.parse::<T>().map_err(|error| {
+        crate::graphql::errors::with_source(format!("For input string: \"{raw}\""), error)
+    })
 }
 
 #[cfg(test)]

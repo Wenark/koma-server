@@ -17,7 +17,7 @@ async fn fixture(hits: Arc<AtomicUsize>) -> String {
         }))
         .route("/worker.js",get(|| async { ([("content-type","text/javascript")],"fetch('/blocked').then(()=>postMessage('escaped')).catch(()=>postMessage('blocked'))") }))
         .route("/redirect",get(|headers: HeaderMap| async move {
-            let host = headers["host"].to_str().unwrap().replace("127.0.0.1","localhost");
+            let host = headers.get("host").unwrap().to_str().unwrap().replace("127.0.0.1","localhost");
             axum::response::Redirect::temporary(&format!("http://{host}/echo"))
         }))
         .route("/page",get(|| async { Html("<title>Reader</title><input id='reader'><script>document.cookie='chrome=yes;path=/';fetch('/echo').then(r=>r.text()).then(t=>window.received=t);fetch('/blocked').catch(()=>{});</script>") }))
@@ -53,7 +53,7 @@ async fn http_persists_and_clears_live_cookies_and_agents() {
     http.import_user_agent("127.0.0.1", "override").unwrap();
     assert_eq!(http.cookies().len(), 1);
     let http = open();
-    assert!(http.cookies()[0].http_only);
+    assert!(http.cookies().first().unwrap().http_only);
     let echo = || http.send(Request::get(format!("{base}/echo")));
     assert_eq!(echo().await.unwrap().text(), "override|host=yes");
     http.clear_cookies().unwrap();
@@ -172,7 +172,11 @@ async fn interactive(view: &CdpWebView, page: &str) {
                     title,
                     error: None,
                 } if url == page && title == "Reader" => loaded = true,
-                _ => {}
+                InteractiveEvent::AddressChange { .. }
+                | InteractiveEvent::StatusChange { .. }
+                | InteractiveEvent::Load { .. }
+                | InteractiveEvent::Console { .. }
+                | InteractiveEvent::Copy { .. } => {}
             }
         }
     })
@@ -243,6 +247,7 @@ async fn wasm_webview_component() {
     let loaded = crate::load_wasm_files(&registry, vec![path]).await.unwrap();
     assert_eq!(loaded.len(), 1);
     assert!(!registry.is_empty());
+    drop(registry);
 }
 
 async fn verify_capture(session: &dyn suwayomi_source_api::WebViewSession) {
@@ -366,7 +371,7 @@ async fn webview_live_cookie_updates_and_popups() {
         .unwrap();
     assert!(session.html().await.unwrap().contains("host=yes"));
     let mut previous = http.cookies();
-    previous[0].expires = Some(0);
+    previous.first_mut().unwrap().expires = Some(0);
     http.import_cookies(&previous).unwrap();
     session
         .goto(&format!("{base}/echo"), &[], WaitUntil::Load)

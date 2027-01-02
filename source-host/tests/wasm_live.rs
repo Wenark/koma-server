@@ -11,10 +11,10 @@ async fn wasm_popular() {
     assert_ne!(loaded.len(), 0);
     for (_, manifest) in loaded {
         for info in manifest.sources {
-            let source = registry.get(info.id).unwrap();
-            let page = source.popular(1).await.unwrap();
+            let page = registry.get(info.id).unwrap().popular(1).await.unwrap();
             assert_ne!(page.mangas.len(), 0);
             eprintln!("{}: {} popular entries", info.name, page.mangas.len());
         }
     }
+    drop(registry);
 }

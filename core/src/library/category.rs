@@ -108,7 +108,7 @@ async fn create_categories_inner(
             )
             .await?;
         let id = i32::try_from(rowid)
-            .map_err(|_| Error::Invalid("category id out of range".to_owned()))?;
+            .map_err(|error| Error::Invalid(format!("category id out of range: {error}")))?;
         created.insert(name.as_str(), id);
     }
     normalize_categories_raw(conn, user_id).await?;
@@ -231,7 +231,7 @@ async fn reorder_category_inner(conn: &Connection, user_id: i32, from: i32, to: 
     ids.insert(to_index, id);
     for (index, id) in ids.iter().enumerate() {
         let order = i32::try_from(index + 1)
-            .map_err(|_| Error::Invalid("category order out of range".to_owned()))?;
+            .map_err(|error| Error::Invalid(format!("category order out of range: {error}")))?;
         conn.execute(
             "UPDATE category SET sort_order = ?1, \
              version = CASE WHEN NOT is_syncing AND sort_order IS NOT ?1 THEN version + 1 ELSE version END, \
@@ -298,7 +298,7 @@ async fn move_category_to_position_inner(
     categories.insert(index, moved);
     for (index, (id, order)) in categories.iter().enumerate() {
         let wanted = i32::try_from(index + 1)
-            .map_err(|_| Error::Invalid("category order out of range".to_owned()))?;
+            .map_err(|error| Error::Invalid(format!("category order out of range: {error}")))?;
         if *order != wanted {
             conn.execute(
                 "UPDATE category SET sort_order = ?1, \
@@ -374,7 +374,7 @@ pub(crate) async fn normalize_categories_raw(conn: &Connection, user_id: i32) ->
     categories.sort_by_key(|(_, order, is_default)| (!*is_default, *order));
     for (index, (id, current_order, _)) in categories.iter().enumerate() {
         let order = i32::try_from(index)
-            .map_err(|_| Error::Invalid("category order out of range".to_owned()))?;
+            .map_err(|error| Error::Invalid(format!("category order out of range: {error}")))?;
         if *current_order == order {
             continue;
         }

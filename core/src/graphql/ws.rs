@@ -142,12 +142,12 @@ struct SessionContext<Q, M, S> {
 
 impl<Q, M, S> SessionContext<Q, M, S> {
     fn send_static(&self, text: &'static str) {
-        let _ = self.tx.try_send(OutboundEvent::StaticText(text));
+        drop(self.tx.try_send(OutboundEvent::StaticText(text)));
     }
 
     fn send_empty_id(&self, kind: &'static str, id: &str) {
         if let Ok(json) = serde_json::to_string(&EmptyIdFrame { kind, id }) {
-            let _ = self.tx.try_send(OutboundEvent::Text(json));
+            drop(self.tx.try_send(OutboundEvent::Text(json)));
         }
     }
 
@@ -277,14 +277,14 @@ pub(crate) async fn run_ws_session<Q, M, S>(
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => {
-                    let _ = tokio::time::timeout(
+                    if !matches!(tokio::time::timeout(
                         Duration::from_millis(200),
                         session.tx.send(OutboundEvent::Close(
                             1001,
                             "Server shutting down".to_owned(),
                         )),
                     )
-                    .await;
+                    .await,Ok(Ok(()))) { eprintln!("ws: graceful close failed"); }
                     break;
                 }
                 _ = &mut writer.0 => return,
@@ -310,8 +310,14 @@ pub(crate) async fn run_ws_session<Q, M, S>(
                 }
             }
         }
+        drop(session);
     }
-    let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer.0).await;
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(2), &mut writer.0).await,
+        Ok(Ok(()))
+    ) {
+        eprintln!("ws: graceful close failed");
+    }
 }
 
 async fn handle_text_message<Q, M, S>(session: &mut SessionContext<Q, M, S>, text: &str) -> bool
@@ -437,7 +443,7 @@ async fn run_operation<Q, M, S>(
         kind: "complete",
         id: &op_id,
     }) {
-        let _ = tx.send(OutboundEvent::Text(json)).await;
+        drop(tx.send(OutboundEvent::Text(json)).await);
     }
 }
 
@@ -475,14 +481,19 @@ where
         )
     };
     if duplicate {
-        let _ = tokio::time::timeout(
-            Duration::from_millis(200),
-            session.tx.send(OutboundEvent::Close(
-                4409,
-                format!("Subscriber for {id} already exists"),
-            )),
-        )
-        .await;
+        if !matches!(
+            tokio::time::timeout(
+                Duration::from_millis(200),
+                session.tx.send(OutboundEvent::Close(
+                    4409,
+                    format!("Subscriber for {id} already exists"),
+                )),
+            )
+            .await,
+            Ok(Ok(()))
+        ) {
+            eprintln!("ws: graceful close failed");
+        }
         return true;
     }
     if full {

@@ -31,6 +31,7 @@ impl Loader<i64> for SourceDataLoader {
                 let id = row.get::<i64>(0).wrap_batch()?;
                 let runtime = self.sources.as_ref().and_then(|reg| reg.get(id));
                 let src = SourceType::from_row(row, runtime.as_deref()).wrap_batch()?;
+                drop(runtime);
                 Ok((src.id.value(), src))
             })
             .await
@@ -57,6 +58,7 @@ impl Loader<String> for SourcesForExtensionDataLoader {
             let id = row.get::<i64>(1).wrap_batch()?;
             let runtime = self.sources.as_ref().and_then(|reg| reg.get(id));
             let src = SourceType::from_row_at(row, 1, runtime.as_deref()).wrap_batch()?;
+            drop(runtime);
             Ok((pkg_name, src))
         })
         .await?;

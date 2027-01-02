@@ -10,7 +10,6 @@ use super::{Error, Result};
 pub const RECOVERY_TTL_SECONDS: i64 = 86_400;
 pub const REGISTRATION_TTL_SECONDS: i64 = 604_800;
 const DEFAULT_CATEGORY_NAME: &str = "Default";
-const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserCodePurpose {
@@ -73,12 +72,7 @@ pub fn generate_code() -> String {
     if getrandom::fill(&mut bytes).is_err() {
         return String::new();
     }
-    let mut out = String::with_capacity(32);
-    for byte in bytes {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0F)]));
-    }
-    out
+    hex::encode_upper(bytes)
 }
 
 async fn user_exists(conn: &Connection, user_id: i64) -> Result<bool> {
@@ -446,7 +440,7 @@ async fn find_unconsumed_code(
             }
         }
         if let Some(position) = first {
-            return Ok(Some(batch[position].0));
+            return Ok(batch.get(position).map(|entry| entry.0));
         }
     }
     Ok(None)

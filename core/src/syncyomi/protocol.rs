@@ -500,9 +500,10 @@ pub fn format_id_ranges(ids: &[i32]) -> Option<String> {
     sorted.sort_unstable();
     sorted.dedup();
     let mut parts = Vec::new();
-    let mut start = sorted[0];
-    let mut end = sorted[0];
-    for id in sorted.into_iter().skip(1) {
+    let mut ids = sorted.into_iter();
+    let mut start = ids.next()?;
+    let mut end = start;
+    for id in ids {
         if id != end.saturating_add(1) {
             push_range(&mut parts, start, end);
             start = id;

@@ -31,6 +31,7 @@ impl<T: Clone> Flights<T> {
                 } else {
                     let (sender, receiver) = watch::channel(None);
                     entries.insert(key.clone(), receiver);
+                    drop(entries);
                     return Ok(Flight {
                         flights: self,
                         key,
@@ -58,7 +59,7 @@ impl<T: Clone> Flight<'_, T> {
         if let Some(sender) = self.remove()
             && sender.receiver_count() > 0
         {
-            let _ = sender.send(Some(result.clone()));
+            sender.send_replace(Some(result.clone()));
         }
         result
     }

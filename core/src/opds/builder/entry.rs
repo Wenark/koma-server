@@ -203,13 +203,17 @@ pub fn manga_acq_entry(ctx: &EntryCtx<'_>, entry: &OpdsMangaAcqEntry) -> OpdsRes
     })
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a Kotlin Float.toInt truncates the chapter number the same way"
-)]
 fn number_text(value: f32) -> String {
     if value.fract().abs() < f32::EPSILON {
-        (value as i64).to_string()
+        num_traits::ToPrimitive::to_i64(&value)
+            .unwrap_or_else(|| {
+                if value.is_sign_negative() {
+                    i64::MIN
+                } else {
+                    i64::MAX
+                }
+            })
+            .to_string()
     } else {
         value.to_string()
     }

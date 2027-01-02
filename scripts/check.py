@@ -31,9 +31,7 @@ def iter_files(root: pathlib.Path, suffix: str) -> list[pathlib.Path]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         base = pathlib.Path(dirpath)
-        for name in sorted(filenames):
-            if name.endswith(suffix):
-                found.append(base / name)
+        found.extend(base / name for name in sorted(filenames) if name.endswith(suffix))
     return found
 
 
@@ -263,10 +261,12 @@ def check_comments() -> None:
 
     for path in iter_files(REPO_ROOT, ".py"):
         text = path.read_text(encoding="utf-8")
-        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
-            if tok.type == tokenize.COMMENT:
-                if not (tok.start == (1, 0) and tok.string.startswith("#!")):
-                    bad.append(f"{path}:{tok.start[0]}: forbidden comment")
+        bad.extend(
+            f"{path}:{tok.start[0]}: forbidden comment"
+            for tok in tokenize.generate_tokens(io.StringIO(text).readline)
+            if tok.type == tokenize.COMMENT
+            and not (tok.start == (1, 0) and tok.string.startswith("#!"))
+        )
 
     for path in iter_files(REPO_ROOT, ".sh"):
         bad.extend(scan_sh(path))
@@ -413,15 +413,19 @@ def main() -> None:
         [
             cargo,
             "clippy",
-            "--manifest-path",
-            "source-api/Cargo.toml",
-            "--target",
-            "wasm32-wasip2",
+            "-p",
+            "suwayomi-server",
+            "--all-targets",
+            "--no-default-features",
             "--",
             "-D",
             "warnings",
         ]
     )
+    wasm = [cargo, "clippy", "-p", "suwayomi-source-api", "--target", "wasm32-wasip2"]
+    for features in ([], ["--features", "webview"]):
+        run([*wasm, *features, "--", "-D", "warnings"])
+    run(resolve_tool("ruff", ["format", "--check", "."]))
     run(resolve_tool("ruff", ["check", "--config", "pyproject.toml", "."]))
     run(resolve_tool("ty", ["check", "--project", "."]))
 

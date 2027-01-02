@@ -68,13 +68,9 @@ fn ends_with_cbz_ignore_ascii_case(value: &str) -> bool {
     value.len() >= 4 && value[value.len() - 4..].eq_ignore_ascii_case(".cbz")
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "matches Kotlin Float.toInt() when chapterNumber % 1 == 0f"
-)]
 fn format_chapter_number(number: f32) -> String {
     if number % 1.0 == 0.0 {
-        (number as i32).to_string()
+        suwayomi_track::num::to_int(f64::from(number)).to_string()
     } else {
         number.to_string()
     }
@@ -331,7 +327,7 @@ mod tests {
             "suwayomi_opds_zip_size_test_{}",
             std::process::id()
         ));
-        let _ = fs::remove_dir_all(&base);
+        crate::remove_test_dir(&base);
         for count in [0usize, 1, 10, 50] {
             let dir = base.join(format!("case_{count}"));
             let paths = test_paths(&dir);
@@ -352,6 +348,6 @@ mod tests {
             let fast_size = get_chapter_archive_size(&paths, false).unwrap();
             assert_eq!(fast_size, exact_size, "mismatch for count={count}");
         }
-        let _ = fs::remove_dir_all(&base);
+        crate::remove_test_dir(&base);
     }
 }

@@ -20,7 +20,7 @@ use crate::source::Page;
 use super::media::image_response;
 use super::{RestDeps, RestError, authorize, connect, download_as_cbz, flag};
 
-pub async fn page(
+pub(crate) async fn page(
     State(deps): State<Arc<RestDeps>>,
     headers: HeaderMap,
     Path((manga_id, chapter_index, index)): Path<(String, String, String)>,
@@ -123,11 +123,13 @@ fn schedule_koreader_push(deps: &RestDeps, user_id: i64, chapter_id: i32) {
             FsPath::new(&downloads),
             std::env::consts::OS,
         );
-        let _ = sync.push_progress(user_id, chapter_id).await;
+        if let Err(error) = sync.push_progress(user_id, chapter_id).await {
+            eprintln!("chapter_page: push progress failed: {error}");
+        }
     });
 }
 
-pub async fn page_music(
+pub(crate) async fn page_music(
     State(deps): State<Arc<RestDeps>>,
     headers: HeaderMap,
     Path((manga_id, chapter_index, index)): Path<(String, String, String)>,
@@ -172,6 +174,7 @@ pub async fn page_music(
         .fetch_music(&page)
         .await
         .map_err(|err| RestError::Internal(err.to_string()))?;
+    drop(source);
     Ok(image_response(
         Bytes::from(fetched.body),
         &fetched.content_type,

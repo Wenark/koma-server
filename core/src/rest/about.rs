@@ -14,7 +14,7 @@ use crate::graphql::api_user::info_query::{
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AboutData {
+pub(crate) struct AboutData {
     name: &'static str,
     version: &'static str,
     revision: &'static str,
@@ -24,7 +24,7 @@ pub struct AboutData {
     discord: &'static str,
 }
 
-pub fn about_data() -> AboutData {
+pub(crate) fn about_data() -> AboutData {
     AboutData {
         name: SERVER_NAME,
         version: SERVER_VERSION,
@@ -36,7 +36,7 @@ pub fn about_data() -> AboutData {
     }
 }
 
-pub async fn about(
+pub(crate) async fn about(
     State(deps): State<Arc<RestDeps>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,

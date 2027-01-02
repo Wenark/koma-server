@@ -345,10 +345,14 @@ impl Updater {
 
     pub fn set_max_sources_in_parallel(&self, new_max: usize) {
         let clamped = new_max.clamp(1, MAX_PERMITS);
-        let _ = self
+        if self
             .inner
             .cmd_tx
-            .send(ActorCommand::SetMaxSourcesInParallel(clamped));
+            .send(ActorCommand::SetMaxSourcesInParallel(clamped))
+            .is_err()
+        {
+            eprintln!("updater: command channel closed");
+        }
     }
 
     pub async fn add_categories_to_update_queue(
@@ -397,13 +401,22 @@ impl Updater {
         .await?;
 
         let (commit_tx, commit_rx) = oneshot::channel();
-        let _ = self.inner.cmd_tx.send(ActorCommand::CommitCategoryEnqueue {
-            expected_epoch,
-            clear: clear_flag,
-            batch,
-            reply: commit_tx,
-        });
-        let _ = commit_rx.await;
+        if self
+            .inner
+            .cmd_tx
+            .send(ActorCommand::CommitCategoryEnqueue {
+                expected_epoch,
+                clear: clear_flag,
+                batch,
+                reply: commit_tx,
+            })
+            .is_err()
+        {
+            eprintln!("updater: command channel closed");
+        }
+        if let Err(error) = commit_rx.await {
+            eprintln!("updater: commit rx failed: {error}");
+        }
         Ok(())
     }
 
@@ -418,23 +431,36 @@ impl Updater {
                 reply,
             })
             .is_ok()
+            && let Err(error) = done.await
         {
-            let _ = done.await;
+            eprintln!("updater: done failed: {error}");
         }
     }
 
     pub fn reset(&self) {
-        let _ = self.inner.cmd_tx.send(ActorCommand::Reset);
+        if self.inner.cmd_tx.send(ActorCommand::Reset).is_err() {
+            eprintln!("updater: command channel closed");
+        }
     }
 
     pub fn deschedule_update_task(&self) {
-        let _ = self.inner.cmd_tx.send(ActorCommand::DescheduleAutoUpdate);
+        if self
+            .inner
+            .cmd_tx
+            .send(ActorCommand::DescheduleAutoUpdate)
+            .is_err()
+        {
+            eprintln!("updater: command channel closed");
+        }
     }
 
     #[cfg(test)]
     pub(super) async fn idle_resource_counts(&self) -> (usize, usize, usize, usize) {
         let (tx, rx) = oneshot::channel();
-        let _ = self.inner.cmd_tx.send(ActorCommand::InspectResources(tx));
+        self.inner
+            .cmd_tx
+            .send(ActorCommand::InspectResources(tx))
+            .unwrap();
         rx.await
             .unwrap_or((usize::MAX, usize::MAX, usize::MAX, usize::MAX))
     }
@@ -464,11 +490,18 @@ impl Updater {
             (now + delay, None)
         };
 
-        let _ = self.inner.cmd_tx.send(ActorCommand::ScheduleAutoUpdate {
-            first_fire,
-            next_after_first,
-            period,
-        });
+        if self
+            .inner
+            .cmd_tx
+            .send(ActorCommand::ScheduleAutoUpdate {
+                first_fire,
+                next_after_first,
+                period,
+            })
+            .is_err()
+        {
+            eprintln!("updater: command channel closed");
+        }
     }
 }
 
@@ -634,7 +667,9 @@ impl UpdaterActor {
                 if clear {
                     self.reset_state();
                 }
-                let _ = reply.send(self.epoch);
+                if reply.send(self.epoch).is_err() {
+                    eprintln!("updater: reply receiver closed");
+                }
             }
             ActorCommand::CommitCategoryEnqueue {
                 expected_epoch,
@@ -645,7 +680,9 @@ impl UpdaterActor {
                 if expected_epoch == self.epoch {
                     self.apply_category_batch(clear, batch);
                 }
-                let _ = reply.send(());
+                if reply.send(()).is_err() {
+                    eprintln!("updater: reply receiver closed");
+                }
             }
             ActorCommand::EnqueueMangas {
                 mangas,
@@ -653,7 +690,9 @@ impl UpdaterActor {
                 reply,
             } => {
                 self.enqueue_raw_mangas(mangas, user_id);
-                let _ = reply.send(());
+                if reply.send(()).is_err() {
+                    eprintln!("updater: reply receiver closed");
+                }
             }
             ActorCommand::Reset => {
                 self.reset_state();
@@ -678,12 +717,14 @@ impl UpdaterActor {
             }
             #[cfg(test)]
             ActorCommand::InspectResources(reply) => {
-                let _ = reply.send((
-                    self.per_source_queues.len(),
-                    self.source_semaphores.len(),
-                    self.source_limiters.len(),
-                    self.in_flight.len(),
-                ));
+                reply
+                    .send((
+                        self.per_source_queues.len(),
+                        self.source_semaphores.len(),
+                        self.source_limiters.len(),
+                        self.in_flight.len(),
+                    ))
+                    .unwrap();
             }
         }
     }
@@ -1048,10 +1089,10 @@ impl UpdaterActor {
         self.publish_snapshot();
 
         if let Some(status) = status {
-            let _ = self.status_tx.send(status);
+            self.status_tx.send_replace(status);
         }
         if let Some(updates) = updates {
-            let _ = self.updates_tx.send(updates);
+            drop(self.updates_tx.send(updates));
         }
     }
 
@@ -1072,7 +1113,7 @@ impl UpdaterActor {
             skipped_categories_count,
             skipped_mangas_count: self.update_status_skipped_mangas.len(),
         };
-        let _ = self.snapshot_tx.send(Arc::new(snapshot));
+        self.snapshot_tx.send_replace(Arc::new(snapshot));
     }
 }
 
@@ -1422,6 +1463,7 @@ async fn update_manga_and_chapters_with_source(
             |_, _| true,
         )
         .await?;
+        drop(source);
         if let Some(sync) = sync_runtime
             && (!chapter_result.removed_chapter_urls.is_empty()
                 || !chapter_result.added_chapter_urls.is_empty())

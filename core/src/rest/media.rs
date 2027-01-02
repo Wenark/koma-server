@@ -51,9 +51,9 @@ fn accepts_browser_thumb(headers: &HeaderMap, query: &HashMap<String, String>) -
 fn short_hash(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(16);
-    for byte in &digest[..8] {
+    for byte in digest.iter().take(8) {
         use std::fmt::Write;
-        let _ = write!(&mut out, "{byte:02x}");
+        assert!(write!(&mut out, "{byte:02x}").is_ok());
     }
     out
 }
@@ -162,7 +162,7 @@ struct SourceRefresh<'a> {
 #[async_trait::async_trait]
 impl ThumbnailRefresh for SourceRefresh<'_> {
     async fn refresh_thumbnail_url(&self, manga_id: i64) -> Result<Option<String>, pages::Error> {
-        let id = i32::try_from(manga_id).map_err(|_| pages::Error::Invalid("manga id"))?;
+        let id = i32::try_from(manga_id).or(Err(pages::Error::Invalid("manga id")))?;
         let manga = fetch_manga(self.conn, self.sources, id)
             .await
             .map_err(|error| pages::Error::Io(error.to_string()))?;
@@ -170,7 +170,7 @@ impl ThumbnailRefresh for SourceRefresh<'_> {
     }
 }
 
-pub async fn manga_thumbnail_route(
+pub(crate) async fn manga_thumbnail_route(
     State(deps): State<Arc<RestDeps>>,
     headers: HeaderMap,
     Path(manga_id): Path<String>,
@@ -274,7 +274,7 @@ async fn icon_url(conn: &Connection, pkg_name: &str) -> Result<String, RestError
     Ok(row.get::<String>(0)?)
 }
 
-pub async fn extension_icon(
+pub(crate) async fn extension_icon(
     State(deps): State<Arc<RestDeps>>,
     headers: HeaderMap,
     Path(pkg_name): Path<String>,
@@ -290,7 +290,7 @@ pub async fn extension_icon(
     Ok(image_response(bytes, &mime, "max-age=31536000, immutable"))
 }
 
-pub async fn manga_banner_route(
+pub(crate) async fn manga_banner_route(
     State(deps): State<Arc<RestDeps>>,
     headers: HeaderMap,
     Path(manga_id): Path<String>,
@@ -316,7 +316,7 @@ pub async fn manga_banner_route(
     Ok(image_response(bytes, &mime, "max-age=86400"))
 }
 
-pub async fn chapter_thumbnail_route(
+pub(crate) async fn chapter_thumbnail_route(
     State(deps): State<Arc<RestDeps>>,
     headers: HeaderMap,
     Path((manga_id, chapter_index)): Path<(String, String)>,

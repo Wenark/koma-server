@@ -22,14 +22,18 @@ pub fn field<'a>(object: &'a Value, key: &str) -> TrackResult<&'a Value> {
 pub fn object<'a>(object: &'a Value, key: &str) -> TrackResult<&'a Value> {
     match field(object, key)? {
         value @ Value::Object(_) => Ok(value),
-        _ => Err(wrong_type(key)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Err(wrong_type(key))
+        }
     }
 }
 
 pub fn array<'a>(object: &'a Value, key: &str) -> TrackResult<&'a Vec<Value>> {
     match field(object, key)? {
         Value::Array(items) => Ok(items),
-        _ => Err(wrong_type(key)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => {
+            Err(wrong_type(key))
+        }
     }
 }
 
@@ -37,14 +41,18 @@ pub fn opt_array<'a>(object: &'a Value, key: &str) -> TrackResult<Option<&'a Vec
     match field(object, key)? {
         Value::Array(items) => Ok(Some(items)),
         Value::Null => Ok(None),
-        _ => Err(wrong_type(key)),
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => {
+            Err(wrong_type(key))
+        }
     }
 }
 
 pub fn string<'a>(object: &'a Value, key: &str) -> TrackResult<&'a str> {
     match field(object, key)? {
         Value::String(value) => Ok(value),
-        _ => Err(wrong_type(key)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+            Err(wrong_type(key))
+        }
     }
 }
 
@@ -52,7 +60,9 @@ pub fn opt_string<'a>(object: &'a Value, key: &str) -> TrackResult<Option<&'a st
     match field(object, key)? {
         Value::String(value) => Ok(Some(value)),
         Value::Null => Ok(None),
-        _ => Err(wrong_type(key)),
+        Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+            Err(wrong_type(key))
+        }
     }
 }
 
@@ -72,7 +82,9 @@ pub fn opt_i64(object: &Value, key: &str) -> TrackResult<Option<i64>> {
     match field(object, key)? {
         Value::Number(number) => number.as_i64().map(Some).ok_or_else(|| wrong_type(key)),
         Value::Null => Ok(None),
-        _ => Err(wrong_type(key)),
+        Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+            Err(wrong_type(key))
+        }
     }
 }
 
@@ -81,13 +93,15 @@ pub fn i64_value(object: &Value, key: &str) -> TrackResult<i64> {
 }
 
 pub fn i32_value(object: &Value, key: &str) -> TrackResult<i32> {
-    let value = i64_value(object, key)?;
-    i32::try_from(value).map_err(|_| wrong_type(key))
+    opt_i32(object, key)?.ok_or_else(|| wrong_type(key))
 }
 
 pub fn opt_i32(object: &Value, key: &str) -> TrackResult<Option<i32>> {
     match opt_i64(object, key)? {
-        Some(value) => i32::try_from(value).map(Some).map_err(|_| wrong_type(key)),
+        Some(value) => match i32::try_from(value) {
+            Ok(number) => Ok(Some(number)),
+            Err(_) => Err(wrong_type(key)),
+        },
         None => Ok(None),
     }
 }
@@ -95,7 +109,9 @@ pub fn opt_i32(object: &Value, key: &str) -> TrackResult<Option<i32>> {
 pub fn f64_value(object: &Value, key: &str) -> TrackResult<f64> {
     match field(object, key)? {
         Value::Number(number) => number.as_f64().ok_or_else(|| wrong_type(key)),
-        _ => Err(wrong_type(key)),
+        Value::Null | Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+            Err(wrong_type(key))
+        }
     }
 }
 
@@ -103,7 +119,9 @@ pub fn opt_f64(object: &Value, key: &str) -> TrackResult<Option<f64>> {
     match field(object, key)? {
         Value::Number(number) => number.as_f64().map(Some).ok_or_else(|| wrong_type(key)),
         Value::Null => Ok(None),
-        _ => Err(wrong_type(key)),
+        Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+            Err(wrong_type(key))
+        }
     }
 }
 
@@ -118,7 +136,9 @@ pub fn f64_or_default(object: &Value, key: &str, default: f64) -> TrackResult<f6
 pub fn bool_value(object: &Value, key: &str) -> TrackResult<bool> {
     match field(object, key)? {
         Value::Bool(value) => Ok(*value),
-        _ => Err(wrong_type(key)),
+        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+            Err(wrong_type(key))
+        }
     }
 }
 
@@ -135,7 +155,7 @@ pub fn json_escape(value: &str) -> String {
             '\u{08}' => out.push_str("\\b"),
             '\u{0C}' => out.push_str("\\f"),
             character if u32::from(character) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", u32::from(character));
+                assert!(write!(out, "\\u{:04x}", u32::from(character)).is_ok());
             }
             character => out.push(character),
         }

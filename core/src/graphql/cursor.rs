@@ -37,7 +37,13 @@ impl ScalarType for Cursor {
     fn parse(value: Value) -> InputValueResult<Self> {
         match value {
             Value::String(value) => Ok(Self(value)),
-            other => Err(InputValueError::<Self>::custom(format!(
+            other @ (Value::Null
+            | Value::Number(_)
+            | Value::Boolean(_)
+            | Value::Binary(_)
+            | Value::Enum(_)
+            | Value::List(_)
+            | Value::Object(_)) => Err(InputValueError::<Self>::custom(format!(
                 "Expected a String input, but it was a '{other}'"
             ))),
         }

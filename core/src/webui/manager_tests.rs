@@ -44,7 +44,7 @@ fn temp(name: &str) -> PathBuf {
         "suwayomi-webui-manager-{name}-{}-{index}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -221,7 +221,11 @@ async fn poll_status(schema: &TestSchema, state: &str) -> Value {
             "{ getWebUIUpdateStatus { state progress info { tag } } }",
         )
         .await;
-        if response["data"]["getWebUIUpdateStatus"]["state"] == state {
+        if *response
+            .pointer("/data/getWebUIUpdateStatus/state")
+            .unwrap()
+            == state
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -529,10 +533,35 @@ async fn start_download_installs_and_serves_in_background() {
     manager.start_download(WebUiFlavor::Webui, VERSION);
     let status = poll_status(&schema, "FINISHED").await;
     assert_eq!(
-        status["data"]["getWebUIUpdateStatus"]["info"]["tag"],
+        *status
+            .pointer("/data/getWebUIUpdateStatus/info/tag")
+            .unwrap(),
         VERSION
     );
     assert!(manager.served_root().is_some());
+}
+
+#[tokio::test]
+async fn failed_preference_write_reports_download_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = serve(release_routes(&webui_zip(VERSION))).await;
+    let (manager, _) = manager_in(dir.path(), endpoints(&server.origin));
+    tokio::fs::create_dir(dir.path().join("prefs.json"))
+        .await
+        .unwrap();
+    let schema = build_schema(&manager);
+    manager.start_download(WebUiFlavor::Webui, VERSION);
+    let status = poll_status(&schema, "ERROR").await;
+    assert_eq!(
+        status.pointer("/data/getWebUIUpdateStatus/state"),
+        Some(&json!("ERROR"))
+    );
+    assert!(
+        tokio::fs::metadata(dir.path().join("prefs.json"))
+            .await
+            .unwrap()
+            .is_dir()
+    );
 }
 
 #[tokio::test]
@@ -549,9 +578,14 @@ async fn invalid_download_reports_error_status() {
     let schema = build_schema(&manager);
     manager.start_download(WebUiFlavor::Webui, VERSION);
     let status = poll_status(&schema, "ERROR").await;
-    assert_eq!(status["data"]["getWebUIUpdateStatus"]["state"], "ERROR");
     assert_eq!(
-        status["data"]["getWebUIUpdateStatus"]["info"]["tag"],
+        *status.pointer("/data/getWebUIUpdateStatus/state").unwrap(),
+        "ERROR"
+    );
+    assert_eq!(
+        *status
+            .pointer("/data/getWebUIUpdateStatus/info/tag")
+            .unwrap(),
         VERSION
     );
 }
@@ -576,7 +610,11 @@ async fn download_zip_reports_increasing_progress_to_100() {
         .unwrap();
     let values = seen.into_inner().unwrap();
     assert_eq!(values.last(), Some(&100));
-    assert!(values.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert!(
+        values
+            .windows(2)
+            .all(|pair| *pair.first().unwrap() <= *pair.get(1).unwrap())
+    );
 }
 
 #[tokio::test]
@@ -621,17 +659,30 @@ async fn graphql_about_and_check_require_auth() {
     install(&dir.join("webui"), VERSION);
     let schema = build_schema(&manager);
     let visitor = gql(&schema, UserType::Visitor, "{ aboutWebUI { tag } }").await;
-    assert!(visitor["errors"].is_array());
-    assert!(visitor["data"]["aboutWebUI"].is_null());
+    assert!(
+        visitor
+            .get("errors")
+            .unwrap_or(&serde_json::Value::Null)
+            .is_array()
+    );
+    assert!(visitor.get("data").is_some_and(serde_json::Value::is_null));
     let about = gql(
         &schema,
         admin(),
         "{ aboutWebUI { channel tag updateTimestamp } }",
     )
     .await;
-    assert_eq!(about["data"]["aboutWebUI"]["channel"], "STABLE");
-    assert_eq!(about["data"]["aboutWebUI"]["tag"], VERSION);
-    assert!(about["data"]["aboutWebUI"]["updateTimestamp"].is_string());
+    assert_eq!(
+        *about.pointer("/data/aboutWebUI/channel").unwrap(),
+        "STABLE"
+    );
+    assert_eq!(*about.pointer("/data/aboutWebUI/tag").unwrap(), VERSION);
+    assert!(
+        about
+            .pointer("/data/aboutWebUI/updateTimestamp")
+            .unwrap()
+            .is_string()
+    );
 }
 
 #[tokio::test]
@@ -648,7 +699,7 @@ async fn graphql_update_reports_downloading_then_finished_and_reset() {
     )
     .await;
     assert_eq!(
-        check["data"]["checkForWebUIUpdate"],
+        *check.pointer("/data/checkForWebUIUpdate").unwrap(),
         json!({"channel": "STABLE", "tag": VERSION, "updateAvailable": true})
     );
     let update = gql(
@@ -658,11 +709,18 @@ async fn graphql_update_reports_downloading_then_finished_and_reset() {
     )
     .await;
     assert_eq!(
-        update["data"]["updateWebUI"]["updateStatus"]["state"],
+        *update
+            .pointer("/data/updateWebUI/updateStatus/state")
+            .unwrap(),
         "DOWNLOADING"
     );
     let finished = poll_status(&schema, "FINISHED").await;
-    assert_eq!(finished["data"]["getWebUIUpdateStatus"]["progress"], 100);
+    assert_eq!(
+        *finished
+            .pointer("/data/getWebUIUpdateStatus/progress")
+            .unwrap(),
+        100
+    );
     let after = gql(
         &schema,
         admin(),
@@ -670,7 +728,9 @@ async fn graphql_update_reports_downloading_then_finished_and_reset() {
     )
     .await;
     assert_eq!(
-        after["data"]["checkForWebUIUpdate"]["updateAvailable"],
+        *after
+            .pointer("/data/checkForWebUIUpdate/updateAvailable")
+            .unwrap(),
         false
     );
     let reset = gql(
@@ -679,7 +739,10 @@ async fn graphql_update_reports_downloading_then_finished_and_reset() {
         "mutation { resetWebUIUpdateStatus { state progress info { tag } } }",
     )
     .await;
-    assert_eq!(reset["data"]["resetWebUIUpdateStatus"]["state"], "IDLE");
+    assert_eq!(
+        *reset.pointer("/data/resetWebUIUpdateStatus/state").unwrap(),
+        "IDLE"
+    );
 }
 
 #[tokio::test]
@@ -694,12 +757,24 @@ async fn graphql_update_returns_current_status_while_downloading() {
         "mutation { updateWebUI(input: {clientMutationId: \"abc\"}) { clientMutationId updateStatus { state progress } } }",
     )
     .await;
-    assert_eq!(update["data"]["updateWebUI"]["clientMutationId"], "abc");
     assert_eq!(
-        update["data"]["updateWebUI"]["updateStatus"]["state"],
+        *update
+            .pointer("/data/updateWebUI/clientMutationId")
+            .unwrap(),
+        "abc"
+    );
+    assert_eq!(
+        *update
+            .pointer("/data/updateWebUI/updateStatus/state")
+            .unwrap(),
         "DOWNLOADING"
     );
-    assert_eq!(update["data"]["updateWebUI"]["updateStatus"]["progress"], 5);
+    assert_eq!(
+        *update
+            .pointer("/data/updateWebUI/updateStatus/progress")
+            .unwrap(),
+        5
+    );
 }
 
 #[tokio::test]
@@ -714,7 +789,11 @@ async fn graphql_reset_is_rejected_while_downloading() {
         "mutation { resetWebUIUpdateStatus { state } }",
     )
     .await;
-    let message = reset["errors"][0]["message"].as_str().unwrap_or_default();
+    let message = reset
+        .pointer("/errors/0/message")
+        .unwrap()
+        .as_str()
+        .unwrap_or_default();
     assert!(message.contains("Status reset is not allowed"));
 }
 
@@ -731,9 +810,16 @@ async fn graphql_status_subscription_starts_with_current_status() {
     );
     let mut stream = schema.execute_stream(request);
     let first = serde_json::to_value(stream.next().await.unwrap()).unwrap();
-    assert_eq!(first["data"]["webUIUpdateStatusChange"]["state"], "IDLE");
     assert_eq!(
-        first["data"]["webUIUpdateStatusChange"]["info"]["channel"],
+        *first
+            .pointer("/data/webUIUpdateStatusChange/state")
+            .unwrap(),
+        "IDLE"
+    );
+    assert_eq!(
+        *first
+            .pointer("/data/webUIUpdateStatusChange/info/channel")
+            .unwrap(),
         "STABLE"
     );
 }
@@ -785,7 +871,10 @@ async fn concurrent_start_download_runs_only_once() {
     manager.start_download(WebUiFlavor::Webui, VERSION);
     manager.start_download(WebUiFlavor::Webui, VERSION);
     let status = poll_status(&schema, "FINISHED").await;
-    assert_eq!(status["data"]["getWebUIUpdateStatus"]["state"], "FINISHED");
+    assert_eq!(
+        *status.pointer("/data/getWebUIUpdateStatus/state").unwrap(),
+        "FINISHED"
+    );
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(zip_hits.load(Ordering::SeqCst), 1);
 }

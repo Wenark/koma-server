@@ -40,7 +40,9 @@ pub async fn within_web_ui_timeout<T>(
 ) -> Result<T> {
     tokio::time::timeout(WEB_UI_TIMEOUT, future)
         .await
-        .map_err(|_| Error::new("Timed out waiting for 30000 ms"))?
+        .map_err(|error| {
+            crate::graphql::errors::with_source("Timed out waiting for 30000 ms", error)
+        })?
 }
 
 #[must_use]

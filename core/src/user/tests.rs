@@ -32,7 +32,7 @@ const SECRET: &str = "rust-port-secret-0123456789";
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("suwayomi-user-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -158,13 +158,13 @@ fn canonical_conversions(value: &Value) -> String {
 async fn kotlin_bcrypt_hashes_verify() {
     for line in BCRYPT.lines().filter(|line| !line.is_empty()) {
         let fields: Vec<&str> = line.split('|').collect();
-        let password = decode_hex(fields[1]);
-        let expected = fields[3] == "true";
+        let password = decode_hex(fields.get(1).unwrap());
+        let expected = *fields.get(3).unwrap() == "true";
         assert_eq!(
-            bcrypt::verify(fields[2], &password).await,
+            bcrypt::verify(fields.get(2).unwrap(), &password).await,
             expected,
             "password {password:?} hash {}",
-            fields[2]
+            *fields.get(2).unwrap()
         );
     }
 }
@@ -191,10 +191,10 @@ fn user_settings_encode_matches_kotlin() {
     for (name, expected) in &encoded {
         let value = match name.as_str() {
             "double-08" | "double-tiny" | "double-negzero" | "double-big" => {
-                Value::from(decoded[name].parse::<f64>().unwrap())
+                Value::from(decoded.get(name).unwrap().parse::<f64>().unwrap())
             }
             "map-empty" | "map-two" | "map-min" => continue,
-            _ => Value::String(decoded[name].clone()),
+            _ => Value::String(decoded.get(name).unwrap().clone()),
         };
         let kind_name = name.split('-').next().unwrap();
         let setting = match kind_name {
@@ -226,7 +226,7 @@ fn user_settings_decode_matches_kotlin() {
             "map" => setting("serveConversions"),
             other => panic!("unexpected fixture kind: {other}"),
         };
-        let value = settings::decode(setting, &encoded[name]).unwrap();
+        let value = settings::decode(setting, encoded.get(name).unwrap()).unwrap();
         let rendered = match kind_name {
             "double" => settings::kotlin_double(value.as_f64().unwrap()),
             "map" => canonical_conversions(&value),
@@ -244,21 +244,36 @@ fn defaults_match_the_original_config() {
         .map(|s| (s.key, s.default_value()))
         .collect();
     assert_eq!(defaults.len(), 31);
-    assert_eq!(defaults["excludeUnreadChapters"], json!(true));
-    assert_eq!(defaults["autoDownloadNewChaptersLimit"], json!(0));
-    assert_eq!(defaults["opdsItemsPerPage"], json!(100));
-    assert_eq!(defaults["opdsChapterSortOrder"], json!("DESC"));
-    assert_eq!(defaults["opdsCbzMimetype"], json!("MODERN"));
-    assert_eq!(defaults["koreaderSyncChecksumMethod"], json!("BINARY"));
-    assert_eq!(defaults["koreaderSyncStrategyForward"], json!("PROMPT"));
-    assert_eq!(defaults["koreaderSyncStrategyBackward"], json!("DISABLED"));
+    assert_eq!(*defaults.get("excludeUnreadChapters").unwrap(), json!(true));
     assert_eq!(
-        defaults["koreaderSyncPercentageTolerance"],
+        *defaults.get("autoDownloadNewChaptersLimit").unwrap(),
+        json!(0)
+    );
+    assert_eq!(*defaults.get("opdsItemsPerPage").unwrap(), json!(100));
+    assert_eq!(
+        *defaults.get("opdsChapterSortOrder").unwrap(),
+        json!("DESC")
+    );
+    assert_eq!(*defaults.get("opdsCbzMimetype").unwrap(), json!("MODERN"));
+    assert_eq!(
+        *defaults.get("koreaderSyncChecksumMethod").unwrap(),
+        json!("BINARY")
+    );
+    assert_eq!(
+        *defaults.get("koreaderSyncStrategyForward").unwrap(),
+        json!("PROMPT")
+    );
+    assert_eq!(
+        *defaults.get("koreaderSyncStrategyBackward").unwrap(),
+        json!("DISABLED")
+    );
+    assert_eq!(
+        *defaults.get("koreaderSyncPercentageTolerance").unwrap(),
         json!(0.000_000_000_000_001)
     );
-    assert_eq!(defaults["serveConversions"], json!({}));
-    assert_eq!(defaults["syncInterval"], json!("0s"));
-    assert_eq!(defaults["syncDataManga"], json!(true));
+    assert_eq!(*defaults.get("serveConversions").unwrap(), json!({}));
+    assert_eq!(*defaults.get("syncInterval").unwrap(), json!("0s"));
+    assert_eq!(*defaults.get("syncDataManga").unwrap(), json!(true));
     assert!(matches!(
         setting("serveConversions").kind,
         SettingKind::Conversions
@@ -445,7 +460,8 @@ async fn serve_conversions_round_trip() {
     let (conn, _dir) = fresh("conversions").await;
     seed_user(&conn, 2, "u2", 0).await;
     let encoded = fixture_map(SETTINGS_ENCODE);
-    let conversions = settings::decode(setting("serveConversions"), &encoded["map-two"]).unwrap();
+    let conversions =
+        settings::decode(setting("serveConversions"), encoded.get("map-two").unwrap()).unwrap();
     settings::set(&conn, 2, setting("serveConversions"), &conversions)
         .await
         .unwrap();
@@ -453,7 +469,7 @@ async fn serve_conversions_round_trip() {
     assert_eq!(read, conversions);
     assert_eq!(
         canonical_conversions(&read),
-        fixture_map(SETTINGS_DECODE)["map-two"]
+        *fixture_map(SETTINGS_DECODE).get("map-two").unwrap()
     );
 }
 
@@ -571,9 +587,22 @@ async fn apply_kotlin_rendered_backfill_file() {
         json!("https://sync.example.com/ünicode 😀")
     );
     let conversions = value(&conn, 1, "serveConversions").await;
-    assert_eq!(conversions["image/webp"]["target"], json!("image/jpeg"));
     assert_eq!(
-        conversions["image/webp"]["headers"]["X-Test"],
+        *conversions
+            .get("image/webp")
+            .unwrap()
+            .get("target")
+            .unwrap(),
+        json!("image/jpeg")
+    );
+    assert_eq!(
+        *conversions
+            .get("image/webp")
+            .unwrap()
+            .get("headers")
+            .unwrap()
+            .get("X-Test")
+            .unwrap(),
         json!("value")
     );
     assert_eq!(
@@ -1048,9 +1077,12 @@ async fn recovery_code_lifecycle() {
         .await
         .unwrap();
     assert_eq!(outstanding.len(), 1);
-    assert_eq!(outstanding[0].purpose, UserCodePurpose::Recovery);
-    assert_eq!(outstanding[0].user, Some(user_id));
-    assert_eq!(outstanding[0].permissions, None);
+    assert_eq!(
+        outstanding.first().unwrap().purpose,
+        UserCodePurpose::Recovery
+    );
+    assert_eq!(outstanding.first().unwrap().user, Some(user_id));
+    assert_eq!(outstanding.first().unwrap().permissions, None);
     let recovered = code::redeem_recovery_code(&conn, &issued.code, "nëw-password 😀")
         .await
         .unwrap();
@@ -1146,7 +1178,7 @@ async fn registration_code_with_permissions_creates_user() {
     assert_eq!(row.get::<i64>(3).unwrap(), 1);
     let outstanding = code::list_outstanding_codes(&conn, None).await.unwrap();
     assert_eq!(
-        outstanding[0].permissions,
+        outstanding.first().unwrap().permissions,
         Some(vec![UserPermission::DownloadChapters])
     );
     let user_id = code::redeem_registration_code(&conn, &issued.code, "new-user", "pw")
@@ -1459,6 +1491,7 @@ async fn network_changes_refresh_once_per_batch() {
     assert!(host.is_running().await);
     assert_eq!(spawns.load(Ordering::SeqCst), 2);
     settings::with_host_refresh(&cfg, Some(&registry), || cfg.reset()).unwrap();
+    drop(registry);
     assert!(host.is_running().await);
     assert_eq!(spawns.load(Ordering::SeqCst), 3);
 }
@@ -1533,7 +1566,7 @@ async fn rust_minted_token_matches_the_kotlin_verifiable_fixture() {
 #[test]
 fn persisted_secret_is_stored_once_and_reused() {
     let dir = std::env::temp_dir().join(format!("suwayomi-jwt-secret-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     let settings = dir.join("settings");
     let first = jwt::persisted_secret(&settings).unwrap();
     let second = jwt::persisted_secret(&settings).unwrap();
@@ -1549,5 +1582,5 @@ fn persisted_secret_is_stored_once_and_reused() {
     let repaired = jwt::persisted_secret(&settings).unwrap();
     assert_ne!(repaired, "bm90IDMyIGJ5dGVz");
     assert_eq!(repaired.len(), 44);
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }

@@ -3,7 +3,10 @@ use std::path::PathBuf;
 pub(crate) struct Args {
     pub(crate) autostart: bool,
     pub(crate) no_browser: bool,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_os = "windows"),
+        expect(dead_code, reason = "only consumed by the Windows tray")
+    )]
     pub(crate) no_tray: bool,
     pub(crate) data_dir: Option<PathBuf>,
 }

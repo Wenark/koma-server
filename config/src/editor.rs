@@ -38,7 +38,11 @@ impl<'a> Scanner<'a> {
         if self.peek(1) == Some(b'"') && self.peek(2) == Some(b'"') {
             self.i += 3;
             while self.i < self.b.len() {
-                if self.b[self.i..].starts_with(b"\"\"\"") {
+                if self
+                    .b
+                    .get(self.i..)
+                    .is_some_and(|rest| rest.starts_with(b"\"\"\""))
+                {
                     self.i += 3;
                     while self.peek(0) == Some(b'"') {
                         self.i += 1;
@@ -53,23 +57,20 @@ impl<'a> Scanner<'a> {
         while let Some(c) = self.peek(0) {
             self.i += 1;
             match c {
-                b'\\' => self.i += 1,
+                b'\\' if self.peek(0).is_some() => self.i += 1,
                 b'"' | b'\n' => return,
                 _ => {}
             }
         }
     }
 
-    fn key(&mut self) -> Vec<Cow<'a, str>> {
+    fn key(&mut self) -> Option<Vec<Cow<'a, str>>> {
         let mut path = Vec::new();
         loop {
             let from = self.i;
             if self.peek(0) == Some(b'"') {
                 self.skip_string();
-                let raw = self.text.get(from..self.i).map_or_else(
-                    || String::from_utf8_lossy(&self.b[from..self.i]),
-                    Cow::Borrowed,
-                );
+                let raw = Cow::Borrowed(self.text.get(from..self.i)?);
                 path.push(match serde_json::from_str::<String>(raw.as_ref()) {
                     Ok(decoded) => Cow::Owned(decoded),
                     Err(_) => raw,
@@ -84,16 +85,13 @@ impl<'a> Scanner<'a> {
                     }
                     self.i += 1;
                 }
-                let segment = self.text.get(from..self.i).map_or_else(
-                    || String::from_utf8_lossy(&self.b[from..self.i]),
-                    Cow::Borrowed,
-                );
+                let segment = Cow::Borrowed(self.text.get(from..self.i)?);
                 path.push(segment);
             }
             if self.peek(0) == Some(b'.') {
                 self.i += 1;
             } else {
-                return path;
+                return Some(path);
             }
         }
     }
@@ -150,7 +148,7 @@ fn fields(text: &str) -> Option<Vec<Field<'_>>> {
             _ if s.at_comment() => s.skip_line(),
             _ => {
                 let start = s.i;
-                let path = s.key();
+                let path = s.key()?;
                 while matches!(s.peek(0), Some(b' ' | b'\t')) {
                     s.i += 1;
                 }
@@ -204,11 +202,12 @@ pub fn set_server_value(text: &str, key: &str, rendered: &str) -> Option<String>
     let fields = fields(text)?;
     if fields
         .iter()
-        .any(|f| f.path.len() == 1 && f.path[0] == "server")
+        .any(|f| matches!(f.path.as_slice(), [top] if top == "server"))
     {
         return None;
     }
-    let is_desired = |p: &[Cow<'_, str>]| p.len() >= 2 && p[0] == "server" && p[1] == key;
+    let is_desired =
+        |p: &[Cow<'_, str>]| matches!(p, [top, name, ..] if top == "server" && name == key);
     let last = fields
         .iter()
         .rposition(|f| f.path.len() == 2 && is_desired(&f.path));
@@ -245,15 +244,15 @@ pub(crate) fn set_server_values(text: &str, updates: &IndexMap<String, String>) 
     let fields = fields(text)?;
     if fields
         .iter()
-        .any(|f| f.path.len() == 1 && f.path[0] == "server")
+        .any(|f| matches!(f.path.as_slice(), [top] if top == "server"))
     {
         return None;
     }
     let mut last_index: HashMap<&str, usize> = HashMap::with_capacity(updates.len());
     for (i, f) in fields.iter().enumerate() {
-        if f.path.len() == 2
-            && f.path[0] == "server"
-            && let Some((key, _)) = updates.get_key_value(f.path[1].as_ref())
+        if let [top, name] = f.path.as_slice()
+            && top == "server"
+            && let Some((key, _)) = updates.get_key_value(name.as_ref())
         {
             last_index.insert(key.as_str(), i);
         }
@@ -261,11 +260,11 @@ pub(crate) fn set_server_values(text: &str, updates: &IndexMap<String, String>) 
     let mut out = String::with_capacity(text.len() + 256);
     let mut cursor = 0;
     for (i, f) in fields.iter().enumerate() {
-        if f.path.len() >= 2
-            && f.path[0] == "server"
-            && let Some(rendered) = updates.get(f.path[1].as_ref())
+        if let [top, name, ..] = f.path.as_slice()
+            && top == "server"
+            && let Some(rendered) = updates.get(name.as_ref())
         {
-            if last_index.get(f.path[1].as_ref()) == Some(&i) {
+            if last_index.get(name.as_ref()) == Some(&i) {
                 out.push_str(&text[cursor..f.value_start]);
                 push_indented(&mut out, rendered, line_indent(text, f.start));
                 cursor = f.value_end;
@@ -297,6 +296,15 @@ mod tests {
     use super::set_server_value;
 
     const DOC: &str = "# Network\nserver.ip = \"0.0.0.0\" # default: \"0.0.0.0\"\nserver.port = 4567 # default: 4567 ; range: [1, 65535]\nserver.downloadConversions = {}\n # default: {} ; map\nserver.authMode = NONE # default: NONE\n";
+
+    #[test]
+    fn trailing_escape_does_not_read_past_the_input() {
+        let doc = "server.port = \"123\\";
+        assert_eq!(
+            set_server_value(doc, "port", "4567").as_deref(),
+            Some("server.port = 4567")
+        );
+    }
 
     #[test]
     fn replaces_value_and_keeps_trailing_comment() {

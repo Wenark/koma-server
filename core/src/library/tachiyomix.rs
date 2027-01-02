@@ -159,25 +159,25 @@ pub fn is_valid_chapter_number(raw: &str) -> bool {
     if bytes.is_empty() {
         return false;
     }
-    let mut i = usize::from(bytes[0] == b'-');
+    let mut i = usize::from(bytes.first() == Some(&b'-'));
     let digit_start = i;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
+    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
         i += 1;
     }
     if i == digit_start {
         return false;
     }
-    if i < bytes.len() && bytes[i] == b'.' {
+    if bytes.get(i) == Some(&b'.') {
         i += 1;
         let frac_start = i;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
             i += 1;
         }
         if i == frac_start {
             return false;
         }
     }
-    if i < bytes.len() && bytes[i].is_ascii_lowercase() {
+    if bytes.get(i).is_some_and(u8::is_ascii_lowercase) {
         i += 1;
     }
     i == bytes.len()
@@ -205,10 +205,6 @@ pub fn chapter_number_to_string(number: f32) -> Option<String> {
 }
 
 #[must_use]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "chapter_number legacy column is f32"
-)]
 pub fn string_to_chapter_number(raw: &str) -> Option<f32> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "nan" || !is_valid_chapter_number(trimmed) {
@@ -218,14 +214,14 @@ pub fn string_to_chapter_number(raw: &str) -> Option<f32> {
     if last.is_ascii_lowercase() {
         let base_str = &trimmed[..trimmed.len() - 1];
         let base = base_str.parse::<f64>().ok()?;
-        let tenths = u32::from(last as u8 - b'a') + 1;
+        let tenths = u32::from(u8::try_from(last).ok()? - b'a') + 1;
         if tenths < 10 && !base_str.contains('.') {
-            Some((base + f64::from(tenths) / 10.0) as f32)
+            Some(crate::util::to_f32(base + f64::from(tenths) / 10.0))
         } else {
-            Some(base as f32)
+            Some(crate::util::to_f32(base))
         }
     } else {
-        trimmed.parse::<f64>().ok().map(|v| v as f32)
+        trimmed.parse::<f64>().ok().map(crate::util::to_f32)
     }
 }
 
@@ -285,11 +281,7 @@ fn opt_int_col(row: &Row, idx: usize) -> Option<i64> {
 fn real_col(row: &Row, idx: usize) -> f64 {
     match row.get_value(idx) {
         Ok(Value::Real(v)) => v,
-        Ok(Value::Integer(v)) => {
-            #[expect(clippy::cast_precision_loss, reason = "SQLite integer fallback")]
-            let out = v as f64;
-            out
-        }
+        Ok(Value::Integer(v)) => num_traits::ToPrimitive::to_f64(&v).unwrap_or(f64::NAN),
         _ => 1.0,
     }
 }
@@ -418,7 +410,7 @@ pub async fn load_manga_extras(
         let mut rows = conn.query(&sql, params).await?;
         while let Some(row) = rows.next().await? {
             let id = i32::try_from(opt_int_col(&row, 0).unwrap_or(0))
-                .map_err(|_| Error::Invalid("manga id overflow".to_owned()))?;
+                .map_err(|error| Error::Invalid(format!("manga id overflow: {error}")))?;
             out.insert(id, manga_extra_from_row(&row, 1));
         }
     }
@@ -491,7 +483,7 @@ pub async fn load_chapter_extras(
         let mut rows = conn.query(&sql, params).await?;
         while let Some(row) = rows.next().await? {
             let id = i32::try_from(opt_int_col(&row, 0).unwrap_or(0))
-                .map_err(|_| Error::Invalid("chapter id overflow".to_owned()))?;
+                .map_err(|error| Error::Invalid(format!("chapter id overflow: {error}")))?;
             out.insert(id, chapter_extra_from_row(&row, 1));
         }
     }

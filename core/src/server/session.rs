@@ -55,7 +55,12 @@ impl SessionStore {
     fn shard_index(id: &str) -> usize {
         let mut hasher = DefaultHasher::new();
         id.hash(&mut hasher);
-        usize::try_from(hasher.finish() % (SHARD_COUNT as u64)).unwrap_or(0)
+        usize::from(hasher.finish().to_le_bytes()[0]) % SHARD_COUNT
+    }
+
+    fn shard(&self, index: usize) -> &RwLock<Entries> {
+        let [first, ..] = &self.shards;
+        self.shards.get(index).unwrap_or(first)
     }
 
     fn is_live(&self, entry: &Entry, now_ms: u64) -> bool {
@@ -89,7 +94,8 @@ impl SessionStore {
         self.maybe_sweep(now_ms);
         let id = new_id();
         let idx = Self::shard_index(&id);
-        let mut entries = self.shards[idx]
+        let mut entries = self
+            .shard(idx)
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         while entries.len() >= MAX_SESSIONS_PER_SHARD {
@@ -117,7 +123,8 @@ impl SessionStore {
         let now_ms = self.now_ms();
         self.maybe_sweep(now_ms);
         let idx = Self::shard_index(id);
-        let entries = self.shards[idx]
+        let entries = self
+            .shard(idx)
             .read()
             .unwrap_or_else(PoisonError::into_inner);
         entries
@@ -129,7 +136,8 @@ impl SessionStore {
         let now_ms = self.now_ms();
         self.maybe_sweep(now_ms);
         let idx = Self::shard_index(id);
-        let entries = self.shards[idx]
+        let entries = self
+            .shard(idx)
             .read()
             .unwrap_or_else(PoisonError::into_inner);
         let entry = entries.get(id)?;
@@ -137,14 +145,17 @@ impl SessionStore {
             return None;
         }
         entry.last_seen_ms.store(now_ms, Ordering::Relaxed);
-        entry.attributes.get(key).cloned()
+        let value = entry.attributes.get(key).cloned();
+        drop(entries);
+        value
     }
 
     fn set(&self, id: &str, key: &str, value: &str) {
         let now_ms = self.now_ms();
         self.maybe_sweep(now_ms);
         let idx = Self::shard_index(id);
-        let mut entries = self.shards[idx]
+        let mut entries = self
+            .shard(idx)
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = entries.get_mut(id) {
@@ -159,7 +170,8 @@ impl SessionStore {
 
     fn remove(&self, id: &str) {
         let idx = Self::shard_index(id);
-        let mut entries = self.shards[idx]
+        let mut entries = self
+            .shard(idx)
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         entries.remove(id);
@@ -170,7 +182,8 @@ impl SessionStore {
         self.maybe_sweep(now_ms);
         let old_idx = Self::shard_index(old);
         let entry = {
-            let mut entries = self.shards[old_idx]
+            let mut entries = self
+                .shard(old_idx)
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
             entries.remove(old)?
@@ -180,7 +193,8 @@ impl SessionStore {
         }
         let new = new_id();
         let new_idx = Self::shard_index(&new);
-        let mut entries = self.shards[new_idx]
+        let mut entries = self
+            .shard(new_idx)
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         entries.insert(new.clone(), entry);

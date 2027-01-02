@@ -20,10 +20,19 @@ impl LongString {
 impl ScalarType for LongString {
     fn parse(value: Value) -> InputValueResult<Self> {
         match value {
-            Value::String(value) => value.parse::<i64>().map(Self).map_err(|_| {
-                InputValueError::<Self>::custom(format!("For input string: \"{value}\""))
-            }),
-            other => Err(InputValueError::<Self>::custom(format!(
+            Value::String(value) => match value.parse::<i64>() {
+                Ok(number) => Ok(Self(number)),
+                Err(_) => Err(InputValueError::<Self>::custom(format!(
+                    "For input string: \"{value}\""
+                ))),
+            },
+            other @ (Value::Null
+            | Value::Number(_)
+            | Value::Boolean(_)
+            | Value::Binary(_)
+            | Value::Enum(_)
+            | Value::List(_)
+            | Value::Object(_)) => Err(InputValueError::<Self>::custom(format!(
                 "Expected a String input, but it was a '{other}'"
             ))),
         }

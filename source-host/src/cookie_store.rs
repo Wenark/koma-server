@@ -50,7 +50,9 @@ impl CookieSaver {
     }
 
     fn enqueue_save(&self, snapshot: Snapshot) {
-        let _ = self.tx.send(PersistCommand::Save(snapshot));
+        if self.tx.send(PersistCommand::Save(snapshot)).is_err() {
+            eprintln!("cookie saver unavailable, changes were not queued");
+        }
     }
 
     fn save_sync(&self, snapshot: Snapshot) -> Result<(), SourceError> {
@@ -70,9 +72,13 @@ impl CookieSaver {
 
 impl Drop for CookieSaver {
     fn drop(&mut self) {
-        let _ = self.tx.send(PersistCommand::Shutdown);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        if self.tx.send(PersistCommand::Shutdown).is_err() {
+            eprintln!("cookie saver stopped before shutdown");
+        }
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            eprintln!("cookie persistence thread panicked");
         }
     }
 }
@@ -125,11 +131,16 @@ fn run_saver(path: &Path, rx: &Receiver<PersistCommand>) {
                 }
             },
             PersistCommand::SaveSync(snapshot, ack) => {
-                let _ = ack.send(write_snapshot(path, &snapshot));
+                if let Err(mpsc::SendError(Err(error))) = ack.send(write_snapshot(path, &snapshot))
+                {
+                    eprintln!("cookie persistence failed: {error}");
+                }
                 pending = rx.recv().ok();
             }
             PersistCommand::Clear(ack) => {
-                let _ = ack.send(remove_cookie_file(path));
+                if let Err(mpsc::SendError(Err(error))) = ack.send(remove_cookie_file(path)) {
+                    eprintln!("cookie persistence failed: {error}");
+                }
                 pending = rx.recv().ok();
             }
             PersistCommand::Shutdown => break,
@@ -158,7 +169,7 @@ fn export(cookie: &cookie_store::Cookie<'_>) -> Cookie {
         domain: match &cookie.domain {
             CookieDomain::Suffix(host) => format!(".{host}"),
             CookieDomain::HostOnly(host) => host.clone(),
-            _ => String::new(),
+            CookieDomain::NotPresent | CookieDomain::Empty => String::new(),
         },
         path: String::from(&cookie.path),
         secure: cookie.secure().unwrap_or_default(),
@@ -208,7 +219,7 @@ impl State {
 }
 
 impl Store {
-    pub fn load(path: Option<PathBuf>) -> Result<Self, SourceError> {
+    pub(crate) fn load(path: Option<PathBuf>) -> Result<Self, SourceError> {
         let mut state = State::default();
         if let Some(path) = &path {
             match std::fs::read(path) {
@@ -238,11 +249,11 @@ impl Store {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub fn generation(&self) -> u64 {
+    pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
-    pub async fn during_request<F: Future>(&self, request: F) -> F::Output {
+    pub(crate) async fn during_request<F: Future>(&self, request: F) -> F::Output {
         REQUEST_GENERATION.scope(self.generation(), request).await
     }
 
@@ -252,7 +263,7 @@ impl Store {
             .unwrap_or(false)
     }
 
-    pub fn export(&self, url: Option<&Url>) -> Vec<Cookie> {
+    pub(crate) fn export(&self, url: Option<&Url>) -> Vec<Cookie> {
         self.lock()
             .jar
             .iter_unexpired()
@@ -261,14 +272,16 @@ impl Store {
             .collect()
     }
 
-    pub fn import(&self, generation: u64, cookies: &[Cookie]) -> Result<(), SourceError> {
+    pub(crate) fn import(&self, generation: u64, cookies: &[Cookie]) -> Result<(), SourceError> {
         let snapshot = {
             let mut state = self.lock();
             if self.generation() != generation {
                 return Ok(());
             }
             state.import(cookies)?;
-            self.saver.as_ref().map(|_| state.snapshot())
+            let snapshot = self.saver.as_ref().map(|_| state.snapshot());
+            drop(state);
+            snapshot
         };
         if let (Some(saver), Some(snapshot)) = (&self.saver, snapshot) {
             saver.save_sync(snapshot)?;
@@ -276,11 +289,11 @@ impl Store {
         Ok(())
     }
 
-    pub fn agent(&self, host: &str) -> Option<String> {
+    pub(crate) fn agent(&self, host: &str) -> Option<String> {
         self.lock().agents.get(host).cloned()
     }
 
-    pub fn set_agent(
+    pub(crate) fn set_agent(
         &self,
         generation: u64,
         host: &str,
@@ -310,7 +323,9 @@ impl Store {
                 state.agents.remove(&key);
             }
             state.agents.insert(host, agent.to_owned());
-            self.saver.as_ref().map(|_| state.snapshot())
+            let snapshot = self.saver.as_ref().map(|_| state.snapshot());
+            drop(state);
+            snapshot
         };
         if let (Some(saver), Some(snapshot)) = (&self.saver, snapshot) {
             saver.save_sync(snapshot)?;
@@ -318,7 +333,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn clear(&self) -> Result<(), SourceError> {
+    pub(crate) fn clear(&self) -> Result<(), SourceError> {
         {
             let mut state = self.lock();
             self.generation.fetch_add(1, Ordering::AcqRel);
@@ -330,7 +345,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn add_cookie_str(&self, cookie: &str, url: &Url) {
+    pub(crate) fn add_cookie_str(&self, cookie: &str, url: &Url) {
         if let Ok(value) = HeaderValue::from_str(cookie) {
             reqwest::cookie::CookieStore::set_cookies(self, &mut std::iter::once(&value), url);
         }
@@ -355,7 +370,9 @@ impl reqwest::cookie::CookieStore for Store {
             if !parsed {
                 return;
             }
-            self.saver.as_ref().map(|_| state.snapshot())
+            let snapshot = self.saver.as_ref().map(|_| state.snapshot());
+            drop(state);
+            snapshot
         };
         if let (Some(saver), Some(snapshot)) = (&self.saver, snapshot) {
             saver.enqueue_save(snapshot);

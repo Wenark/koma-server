@@ -147,9 +147,9 @@ pub struct Manga {
 pub(crate) fn text(row: &Row, index: usize) -> Result<String> {
     match row.get_value(index)? {
         Value::Text(value) => Ok(value),
-        value => Err(Error::Invalid(format!(
-            "expected text at column {index}, got {value:?}"
-        ))),
+        value @ (Value::Null | Value::Integer(_) | Value::Real(_) | Value::Blob(_)) => Err(
+            Error::Invalid(format!("expected text at column {index}, got {value:?}")),
+        ),
     }
 }
 
@@ -157,18 +157,18 @@ pub(crate) fn optional_text(row: &Row, index: usize) -> Result<Option<String>> {
     match row.get_value(index)? {
         Value::Null => Ok(None),
         Value::Text(value) => Ok(Some(value)),
-        value => Err(Error::Invalid(format!(
-            "expected text or null at column {index}, got {value:?}"
-        ))),
+        value @ (Value::Integer(_) | Value::Real(_) | Value::Blob(_)) => Err(Error::Invalid(
+            format!("expected text or null at column {index}, got {value:?}"),
+        )),
     }
 }
 
 pub(crate) fn integer(row: &Row, index: usize) -> Result<i64> {
     match row.get_value(index)? {
         Value::Integer(value) => Ok(value),
-        value => Err(Error::Invalid(format!(
-            "expected integer at column {index}, got {value:?}"
-        ))),
+        value @ (Value::Null | Value::Real(_) | Value::Text(_) | Value::Blob(_)) => Err(
+            Error::Invalid(format!("expected integer at column {index}, got {value:?}")),
+        ),
     }
 }
 
@@ -176,7 +176,7 @@ pub(crate) fn optional_integer(row: &Row, index: usize) -> Result<Option<i64>> {
     match row.get_value(index)? {
         Value::Null => Ok(None),
         Value::Integer(value) => Ok(Some(value)),
-        value => Err(Error::Invalid(format!(
+        value @ (Value::Real(_) | Value::Text(_) | Value::Blob(_)) => Err(Error::Invalid(format!(
             "expected integer or null at column {index}, got {value:?}"
         ))),
     }
@@ -184,7 +184,7 @@ pub(crate) fn optional_integer(row: &Row, index: usize) -> Result<Option<i64>> {
 
 pub(crate) fn integer_i32(row: &Row, index: usize) -> Result<i32> {
     i32::try_from(integer(row, index)?)
-        .map_err(|_| Error::Invalid(format!("integer out of range at column {index}")))
+        .map_err(|error| Error::Invalid(format!("integer out of range at column {index}: {error}")))
 }
 
 pub(crate) fn boolean(row: &Row, index: usize) -> Result<bool> {

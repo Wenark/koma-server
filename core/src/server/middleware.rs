@@ -26,7 +26,7 @@ struct FinalizeMeta {
 
 type MiddlewareState = (ServerDeps, Arc<[ipnet::IpNet]>);
 
-pub async fn enforce(
+pub(crate) async fn enforce(
     State((deps, trusted)): State<MiddlewareState>,
     mut request: Request,
     next: Next,
@@ -161,7 +161,7 @@ fn finalize(response: Response, meta: FinalizeMeta, session: &Session) -> Respon
     response
 }
 
-pub async fn drop_allow(mut response: Response) -> Response {
+pub(crate) async fn drop_allow(mut response: Response) -> Response {
     response.headers_mut().remove(ALLOW);
     response
 }

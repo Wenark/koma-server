@@ -345,7 +345,7 @@ fn encode_query_value(value: &str) -> String {
             b' ' => out.push('+'),
             other => {
                 use std::fmt::Write;
-                let _ = write!(out, "%{other:02X}");
+                assert!(write!(out, "%{other:02X}").is_ok());
             }
         }
     }
@@ -483,18 +483,15 @@ impl ChapterMutation {
         crate::graphql::errors::nullable_field(ctx, async {
             let user_id = require_user_id(ctx)?;
             let conn = db_connection(ctx).await?;
-            let registry = ctx.data::<Arc<SourceRegistry>>()?;
-            let sync = ctx
-                .data_opt::<Arc<crate::syncyomi::SyncRuntime>>()
-                .map(Arc::as_ref);
             crate::update::update_manga_and_chapters_with_sync(
                 &conn,
-                registry,
+                ctx.data::<Arc<SourceRegistry>>()?,
                 input.manga_id,
                 false,
                 true,
                 None,
-                sync,
+                ctx.data_opt::<Arc<crate::syncyomi::SyncRuntime>>()
+                    .map(Arc::as_ref),
             )
             .await
             ?;
@@ -766,6 +763,7 @@ impl ChapterMutation {
             )
             .await
             ?;
+            drop(source);
             let sync_conflict = pull_koreader_progress(ctx, &conn, user_id, ready.id).await?;
 
             let params = input

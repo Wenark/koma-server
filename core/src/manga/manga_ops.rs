@@ -43,6 +43,7 @@ pub async fn get_manga(
         fetch_manga_and_chapters_for_row(conn, &manga_entry, source.as_ref(), true, false).await?;
     let (_, refreshed) =
         update_manga_database(conn, &manga_entry, source.as_ref(), &update.manga).await?;
+    drop(source);
     refreshed.into_manga_data(true)
 }
 

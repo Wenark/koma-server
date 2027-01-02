@@ -205,7 +205,7 @@ fn source_chapter(chapter: Chapter) -> SChapter {
 fn source_page(page: LocalPage) -> Page {
     let image_url = match &page.source {
         PageSource::File(path) | PageSource::Zip { file: path, .. } => Some(path_string(path)),
-        _ => None,
+        PageSource::Epub { .. } | PageSource::Rar { .. } => None,
     };
     Page {
         index: i32::try_from(page.index).unwrap_or_default(),

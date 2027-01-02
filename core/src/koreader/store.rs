@@ -171,7 +171,7 @@ pub async fn user_settings(
         if index > 0 {
             placeholders.push_str(", ");
         }
-        let _ = write!(placeholders, "?{}", index + 2);
+        assert!(write!(placeholders, "?{}", index + 2).is_ok());
     }
     let sql = format!(
         "SELECT key, value FROM usersettings WHERE user_id = ?1 AND key IN ({placeholders})"
@@ -254,7 +254,7 @@ pub async fn chapters(
     }
     let mut placeholders = String::from("?2");
     for index in 3..chapter_ids.len() + 2 {
-        let _ = write!(placeholders, ", ?{index}");
+        assert!(write!(placeholders, ", ?{index}").is_ok());
     }
     let sql = format!("{SELECT_CHAPTERS}\nWHERE c.id IN ({placeholders})");
     let mut params: Vec<i64> = Vec::with_capacity(chapter_ids.len() + 1);
@@ -301,14 +301,11 @@ fn map_chapter(row: &turso::Row) -> Result<ChapterRow, turso::Error> {
 }
 
 fn narrow_i32(value: i64) -> Result<i32, turso::Error> {
-    i32::try_from(value)
-        .map_err(|_| turso::Error::ConversionFailure(format!("integer out of range: {value}")))
+    i32::try_from(value).map_err(|error| {
+        turso::Error::ConversionFailure(format!("integer out of range: {value}: {error}"))
+    })
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "stored SQLite REAL values are read back at Kotlin Float precision"
-)]
-const fn narrow_f32(value: f64) -> f32 {
-    value as f32
+fn narrow_f32(value: f64) -> f32 {
+    crate::util::to_f32(value)
 }

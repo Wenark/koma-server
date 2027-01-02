@@ -209,12 +209,8 @@ pub async fn delete_chapter_download(
     Ok(deleted)
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "matches Kotlin Float progress = (pageNum + 1).toFloat() / pageCount"
-)]
 fn page_progress(completed: i32, total: i32) -> f32 {
-    completed as f32 / total as f32
+    crate::util::to_f32(completed) / crate::util::to_f32(total)
 }
 
 fn collect_existing_stems(dir: &Path, stems: &mut HashSet<String>) {
@@ -403,7 +399,7 @@ where
                 permit.map_err(|error| Error::Io(error.to_string()))?
             }
         };
-        let row_pos = usize::try_from(page_num).map_err(|_| pages::Error::Invalid("page index"))?;
+        let row_pos = usize::try_from(page_num).or(Err(pages::Error::Invalid("page index")))?;
         let row = all_pages
             .get(row_pos)
             .ok_or(pages::Error::NoSuchElement("page not found"))?;

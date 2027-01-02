@@ -259,14 +259,22 @@ async fn ensure_jre(bin_dir: &Path, adoptium_url: &str) -> Result<PathBuf, Error
         } else {
             extract_tar_gz(&archive_owned, staging.path())
         };
-        let _ = fs::remove_file(&archive_owned);
+        if let Err(error) = fs::remove_file(&archive_owned)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("JVM temporary file cleanup failed: {error}");
+        }
         extract_result?;
         if jre_owned.exists() {
             fs::remove_dir_all(&jre_owned)?;
         }
         let staging_path = staging.keep();
         if let Err(error) = fs::rename(&staging_path, &jre_owned) {
-            let _ = fs::remove_dir_all(&staging_path);
+            if let Err(error) = fs::remove_dir_all(&staging_path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!("JVM temporary file cleanup failed: {error}");
+            }
             return Err(error.into());
         }
         find_java(&jre_owned).ok_or_else(|| Error::JavaBinaryNotFound(jre_owned))
@@ -305,15 +313,23 @@ async fn download_verified(url: &str, dest: &Path, expected_sha256: &str) -> Res
         hasher.update(&chunk);
         if let Err(error) = file.write_all(&chunk).await {
             drop(file);
-            let _ = tokio::fs::remove_file(&part).await;
+            if let Err(error) = tokio::fs::remove_file(&part).await
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!("JVM temporary file cleanup failed: {error}");
+            }
             return Err(error.into());
         }
     }
     file.flush().await?;
     drop(file);
-    let actual = encode_hex(&hasher.finalize());
+    let actual = hex::encode(hasher.finalize());
     if !actual.eq_ignore_ascii_case(expected_sha256) {
-        let _ = tokio::fs::remove_file(&part).await;
+        if let Err(error) = tokio::fs::remove_file(&part).await
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("JVM temporary file cleanup failed: {error}");
+        }
         return Err(Error::ChecksumMismatch {
             asset: dest.file_name().map_or_else(
                 || url.to_owned(),
@@ -363,20 +379,15 @@ async fn sha256_file(path: PathBuf) -> Result<String, Error> {
             if read == 0 {
                 break;
             }
-            hasher.update(&buffer[..read]);
+            hasher.update(
+                buffer
+                    .get(..read)
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?,
+            );
         }
-        Ok(encode_hex(&hasher.finalize()))
+        Ok(hex::encode(hasher.finalize()))
     })
     .await?
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
 }
 
 fn extract_zip(archive_path: &Path, target: &Path) -> Result<(), Error> {
@@ -454,8 +465,8 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     use super::{
-        Error, PinnedAsset, RuntimeSources, encode_hex, ensure_runtime_with, extract_tar_gz,
-        extract_zip, find_java,
+        Error, PinnedAsset, RuntimeSources, ensure_runtime_with, extract_tar_gz, extract_zip,
+        find_java,
     };
 
     struct ServerState {
@@ -472,7 +483,7 @@ mod tests {
     }
 
     fn sha(bytes: &[u8]) -> String {
-        encode_hex(&Sha256::digest(bytes))
+        hex::encode(Sha256::digest(bytes))
     }
 
     fn build_fake_jre_zip() -> Vec<u8> {
@@ -495,7 +506,7 @@ mod tests {
         let mut builder = tar::Builder::new(encoder);
         let payload = b"fake-java-binary";
         let mut header = tar::Header::new_gnu();
-        header.set_size(payload.len() as u64);
+        header.set_size(u64::try_from(payload.len()).unwrap());
         header.set_mode(0o644);
         header.set_cksum();
         let entry = if cfg!(windows) {
@@ -578,7 +589,7 @@ mod tests {
             )
             .with_state(Arc::clone(&state));
         tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
+            axum::serve(listener, router).await.unwrap();
         });
         (state, base_url)
     }

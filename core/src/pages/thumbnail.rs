@@ -37,7 +37,7 @@ fn should_refresh(error: &SourceError) -> bool {
     match error {
         SourceError::Http { code } => RETRY_HTTP_CODES.contains(code),
         SourceError::Io { host_unreachable } => *host_unreachable,
-        _ => false,
+        SourceError::Unsupported | SourceError::NotFound | SourceError::Other(_) => false,
     }
 }
 
@@ -154,7 +154,7 @@ fn remove_resized(cache: &str, manga_id: i64, keep: Option<&Path>) {
             && path.extension().is_some_and(|ext| ext == "jpg")
             && entry.file_name().to_string_lossy().starts_with(&prefix)
         {
-            let _ = fs::remove_file(path);
+            crate::util::fs::report_cleanup(fs::remove_file(path));
         }
     }
 }

@@ -42,12 +42,16 @@ jobs:
       - name: Rust clippy
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy --manifest-path source-api/Cargo.toml --target wasm32-wasip2 -- -D warnings
+          cargo clippy -p suwayomi-server --all-targets --no-default-features -- -D warnings
+          cargo clippy -p suwayomi-source-api --target wasm32-wasip2 -- -D warnings
+          cargo clippy -p suwayomi-source-api --target wasm32-wasip2 --features webview -- -D warnings
 
       - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Python ruff & ty
         run: |
+          python3 scripts/check.py --comments-only
+          uvx ruff format --check .
           uvx ruff check --config pyproject.toml .
           uvx ty check --project .
 

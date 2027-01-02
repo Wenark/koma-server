@@ -205,8 +205,10 @@ impl SyncRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if let Some(sender) = tx {
-            let _ = sender.send(SchedulerCommand::RefreshUser(user_id));
+        if let Some(sender) = tx
+            && let Err(error) = sender.send(SchedulerCommand::RefreshUser(user_id))
+        {
+            eprintln!("runtime: send failed: {error}");
         }
     }
 
@@ -499,7 +501,10 @@ impl SyncRuntime {
     async fn run_sync_guarded(&self, user_id: i32, config: UserSyncConfig, start_ms: i64) {
         let result = self.execute_sync(user_id, &config, start_ms).await;
         let conn = self.inner.db.connection();
-        let _ = clear_syncing_flags(&conn, user_id).await;
+        let cleanup = clear_syncing_flags(&conn, user_id)
+            .await
+            .map_err(Error::from);
+        let result = result.and(cleanup);
 
         match result {
             Ok(()) => {
@@ -1231,11 +1236,14 @@ impl SyncRuntime {
         let Ok(request) = event_v2(identity, status, message) else {
             return;
         };
-        let _ = request
+        if let Err(error) = request
             .into_builder(&self.inner.http)
             .timeout(HTTP_TIMEOUT)
             .send()
-            .await;
+            .await
+        {
+            eprintln!("SyncYomi notification failed: {error}");
+        }
     }
 }
 
@@ -1611,18 +1619,10 @@ async fn is_manga_tracking_different(
         let sync_id = i32::try_from(row.get::<i64>(0).unwrap_or(0)).unwrap_or(0);
         let remote_id = row.get::<i64>(1).unwrap_or(0);
         let status = i32::try_from(row.get::<i64>(2).unwrap_or(0)).unwrap_or(0);
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "tracks are serialized as float32 in BackupTracking"
-        )]
-        let last_ch = (row.get::<f64>(3).unwrap_or(0.0) as f32)
+        let last_ch = crate::util::to_f32(row.get::<f64>(3).unwrap_or(0.0))
             .to_bits()
             .cast_signed();
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "scores are serialized as float32 in BackupTracking"
-        )]
-        let score = (row.get::<f64>(4).unwrap_or(0.0) as f32)
+        let score = crate::util::to_f32(row.get::<f64>(4).unwrap_or(0.0))
             .to_bits()
             .cast_signed();
         local_tracks.insert(sync_id, (remote_id, status, last_ch, score));

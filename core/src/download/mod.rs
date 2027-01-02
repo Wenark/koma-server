@@ -54,6 +54,18 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl<T> From<tokio::sync::mpsc::error::SendError<T>> for Error {
+    fn from(_: tokio::sync::mpsc::error::SendError<T>) -> Self {
+        Self::StopDownload
+    }
+}
+
+impl From<tokio::sync::oneshot::error::RecvError> for Error {
+    fn from(_: tokio::sync::oneshot::error::RecvError) -> Self {
+        Self::StopDownload
+    }
+}
+
 impl From<turso::Error> for Error {
     fn from(error: turso::Error) -> Self {
         Self::Db(Box::new(error))

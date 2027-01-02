@@ -57,7 +57,9 @@ pub fn classify_body(body: &str) -> Result<MutexState, Error> {
                 MutexState::OtherApplicationRunning
             })
         }
-        _ => Ok(MutexState::OtherApplicationRunning),
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Ok(MutexState::OtherApplicationRunning)
+        }
     }
 }
 

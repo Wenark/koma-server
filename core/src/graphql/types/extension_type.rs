@@ -85,11 +85,10 @@ impl ExtensionType {
         let extension_lib = Some(row_string(row, offset + 6)?);
         let version_name = row_string(row, offset + 7)?;
         let version_code_long = row_i64(row, offset + 8)?;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "Kotlin Long.toInt() truncation"
-        )]
-        let version_code = version_code_long as i32;
+        let version_code = {
+            let [a, b, c, d, ..] = version_code_long.to_le_bytes();
+            i32::from_le_bytes([a, b, c, d])
+        };
         let lang = row_string(row, offset + 9)?;
         let cw_raw = row_opt_i32(row, offset + 10)?.unwrap_or(0);
         let content_warning = ContentWarning::from(CoreContentWarning::from_value(cw_raw));

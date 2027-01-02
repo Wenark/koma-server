@@ -55,7 +55,7 @@ struct CancelCall<'a> {
 impl Drop for CancelCall<'_> {
     fn drop(&mut self) {
         if let Some(id) = self.id {
-            let _ = self.commands.send(client_actor::Command::Cancel(id));
+            drop(self.commands.send(client_actor::Command::Cancel(id)));
         }
     }
 }
@@ -115,9 +115,13 @@ impl HostClient {
     }
 
     pub fn remember(&self, extension: ExtensionLoad) {
-        let _ = self
+        if self
             .commands()
-            .send(client_actor::Command::Remember(extension));
+            .send(client_actor::Command::Remember(extension))
+            .is_err()
+        {
+            eprintln!("client: command channel closed");
+        }
     }
 
     #[must_use]
@@ -126,8 +130,10 @@ impl HostClient {
     }
 
     pub fn refresh(&self) {
-        if let Some(commands) = self.inner.commands.get() {
-            let _ = commands.send(client_actor::Command::Refresh);
+        if let Some(commands) = self.inner.commands.get()
+            && commands.send(client_actor::Command::Refresh).is_err()
+        {
+            eprintln!("client: command channel closed");
         }
     }
 
@@ -203,12 +209,9 @@ impl HostClient {
         progress: Option<ProgressTx>,
         registration: Option<Registration>,
     ) -> Result<Value, SourceError> {
-        let _slot = self
-            .inner
-            .slots
-            .acquire()
-            .await
-            .map_err(|_| disconnected())?;
+        let Ok(_slot) = self.inner.slots.acquire().await else {
+            return Err(disconnected());
+        };
         let commands = self.commands();
         for _ in 0..2 {
             let id = self
@@ -217,7 +220,7 @@ impl HostClient {
                 .fetch_add(2, Ordering::Relaxed)
                 .wrapping_add(2);
             let (reply, receiver) = oneshot::channel();
-            commands
+            if commands
                 .send(client_actor::Command::Call(Rpc {
                     id,
                     method: method.to_owned(),
@@ -226,7 +229,10 @@ impl HostClient {
                     reply,
                     progress: progress.clone(),
                 }))
-                .map_err(|_| disconnected())?;
+                .is_err()
+            {
+                return Err(disconnected());
+            }
             let mut cancel = CancelCall {
                 commands,
                 id: Some(id),
@@ -451,8 +457,8 @@ struct Written {
 async fn scratch_dir() -> Result<tempfile::TempDir, SourceError> {
     tokio::task::spawn_blocking(|| tempfile::Builder::new().prefix("koma-").tempdir())
         .await
-        .map_err(|_| local_io_error())?
-        .map_err(|_| local_io_error())
+        .map_err(local_io_error)?
+        .map_err(local_io_error)
 }
 
 async fn read_back(
@@ -460,11 +466,12 @@ async fn read_back(
     written: Result<Written, SourceError>,
 ) -> Result<Fetched, SourceError> {
     let content_type = written?.content_type;
-    let body = tokio::fs::read(dest).await.map_err(|_| local_io_error())?;
+    let body = tokio::fs::read(dest).await.map_err(local_io_error)?;
     Ok(Fetched { content_type, body })
 }
 
-fn local_io_error() -> SourceError {
+fn local_io_error(error: impl std::fmt::Display) -> SourceError {
+    eprintln!("Source host scratch file operation failed: {error}");
     SourceError::Io {
         host_unreachable: false,
     }

@@ -49,7 +49,7 @@ fn temp_root(name: &str) -> PathBuf {
     let id = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir =
         std::env::temp_dir().join(format!("suwayomi-rest-{name}-{}-{id}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -220,10 +220,12 @@ async fn about_matches_recorded_case() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(header(&headers, CONTENT_TYPE), "application/json");
     let mut expected: serde_json::Value = serde_json::from_str(ABOUT).unwrap();
-    expected["name"] = serde_json::json!("Koma-Server");
-    expected["version"] = serde_json::json!(concat!("v", env!("CARGO_PKG_VERSION")));
-    expected["github"] = serde_json::json!("https://github.com/koma-reader/koma-server");
-    expected["discord"] =
+    *expected.get_mut("name").unwrap() = serde_json::json!("Koma-Server");
+    *expected.get_mut("version").unwrap() =
+        serde_json::json!(concat!("v", env!("CARGO_PKG_VERSION")));
+    *expected.get_mut("github").unwrap() =
+        serde_json::json!("https://github.com/koma-reader/koma-server");
+    *expected.get_mut("discord").unwrap() =
         serde_json::json!("https://github.com/koma-reader/koma-server/discussions");
     let actual: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(actual, expected);
@@ -361,21 +363,8 @@ async fn ws_ping(socket: &mut Ws) {
     assert_eq!(pong, json!({"type":"pong"}));
 }
 
-#[tokio::test]
-async fn webview_simple_login_accepts_authenticated_page() {
-    use crate::server::{ServerDeps, Session, wrap};
-
-    let deps = rest_deps(
-        &temp_root("simple-get"),
-        Some("SIMPLE_LOGIN"),
-        &[
-            ("authUsername", json!("reader")),
-            ("authPassword", json!("secret")),
-        ],
-        &[],
-    )
-    .await;
-    let server = ServerDeps {
+fn webview_server(deps: RestDeps) -> (crate::server::ServerDeps, Router) {
+    let server = crate::server::ServerDeps {
         db: Arc::clone(&deps.db),
         config: Arc::clone(&deps.config),
         jwt_secret: Arc::clone(&deps.jwt_secret),
@@ -384,33 +373,48 @@ async fn webview_simple_login_accepts_authenticated_page() {
         throttle: Arc::default(),
         web_root: Arc::default(),
     };
-    let session = Session::load(Arc::clone(&server.sessions), None);
-    session.set("logged-in", "reader");
-    let cookie = session.set_cookie().unwrap();
-    let req = Request::get("/api/v1/webview")
-        .header("cookie", cookie.split(';').next().unwrap())
-        .body(Body::empty())
-        .unwrap();
-    let response = wrap(rest_router(deps), server).oneshot(req).await.unwrap();
+    (server, rest_router(deps))
+}
+
+#[tokio::test]
+async fn webview_simple_login_accepts_authenticated_page() {
+    use crate::server::{Session, wrap};
+
+    let response = {
+        let (server, router) = webview_server(
+            rest_deps(
+                &temp_root("simple-get"),
+                Some("SIMPLE_LOGIN"),
+                &[
+                    ("authUsername", json!("reader")),
+                    ("authPassword", json!("secret")),
+                ],
+                &[],
+            )
+            .await,
+        );
+        let session = Session::load(Arc::clone(&server.sessions), None);
+        session.set("logged-in", "reader");
+        let cookie = session.set_cookie().unwrap();
+        let req = Request::get("/api/v1/webview")
+            .header("cookie", cookie.split(';').next().unwrap())
+            .body(Body::empty())
+            .unwrap();
+        wrap(router, server).oneshot(req).await.unwrap()
+    };
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[CONTENT_TYPE], "text/html");
 }
 
 #[tokio::test]
 async fn webview_ws_checks_browser_origin() {
-    use crate::server::{ServerDeps, wrap};
+    use crate::server::wrap;
 
-    let deps = rest_deps(&temp_root("origin"), None, &[], &[]).await;
-    let server = ServerDeps {
-        db: Arc::clone(&deps.db),
-        config: Arc::clone(&deps.config),
-        jwt_secret: Arc::clone(&deps.jwt_secret),
-        localization: Arc::clone(&deps.localization),
-        sessions: Arc::default(),
-        throttle: Arc::default(),
-        web_root: Arc::default(),
+    let addr = {
+        let (server, router) =
+            webview_server(rest_deps(&temp_root("origin"), None, &[], &[]).await);
+        serve(wrap(router, server)).await
     };
-    let addr = serve(wrap(rest_router(deps), server)).await;
     let url = format!("ws://{addr}/api/v1/webview");
     ws_ping(&mut ws_connect(&url, &[("origin", &format!("http://{addr}"))]).await).await;
     ws_ping(
@@ -456,29 +460,25 @@ async fn webview_ws_ping_and_disabled_load() {
 
 #[tokio::test]
 async fn webview_ws_authenticates_ui_simple_and_basic_login() {
-    use crate::server::{ServerDeps, Session, wrap};
+    use crate::server::{Session, wrap};
 
     for mode in ["UI_LOGIN", "SIMPLE_LOGIN", "BASIC_AUTH"] {
-        let deps = rest_deps(
-            &temp_root(mode),
-            Some(mode),
-            &[
-                ("authUsername", json!("reader")),
-                ("authPassword", json!("secret")),
-            ],
-            &[],
-        )
-        .await;
-        let server = ServerDeps {
-            db: Arc::clone(&deps.db),
-            config: Arc::clone(&deps.config),
-            jwt_secret: Arc::clone(&deps.jwt_secret),
-            localization: Arc::clone(&deps.localization),
-            sessions: Arc::default(),
-            throttle: Arc::default(),
-            web_root: Arc::default(),
+        let (server, addr) = {
+            let (server, router) = webview_server(
+                rest_deps(
+                    &temp_root(mode),
+                    Some(mode),
+                    &[
+                        ("authUsername", json!("reader")),
+                        ("authPassword", json!("secret")),
+                    ],
+                    &[],
+                )
+                .await,
+            );
+            let addr = serve(wrap(router, server.clone())).await;
+            (server, addr)
         };
-        let addr = serve(wrap(rest_router(deps), server.clone())).await;
         let url = format!("ws://{addr}/api/v1/webview");
         let mut visitor = ws_connect(&url, &[]).await;
         let WsMessage::Close(Some(frame)) = ws_recv(&mut visitor).await else {
@@ -530,7 +530,6 @@ async fn webview_ws_live_e2e() {
     ))
     .await;
     let root = tempfile::tempdir().unwrap();
-    let mut deps = rest_deps(root.path(), None, &[], &[]).await;
     let http = Arc::new(HostHttp::new("test").unwrap());
     let browser = Arc::new(CdpWebView::new(
         WebViewConfig {
@@ -541,8 +540,11 @@ async fn webview_ws_live_e2e() {
         },
         Arc::clone(&http),
     ));
-    deps.browser = Arc::clone(&browser);
-    let addr = serve(rest_router(deps)).await;
+    let addr = {
+        let mut deps = rest_deps(root.path(), None, &[], &[]).await;
+        deps.browser = Arc::clone(&browser);
+        serve(rest_router(deps)).await
+    };
     let mut socket = ws_connect(&format!("ws://{addr}/api/v1/webview"), &[]).await;
     ws_ping(&mut socket).await;
     let url = format!("http://{site}/");
@@ -562,13 +564,17 @@ async fn webview_ws_live_e2e() {
                 }
                 WsMessage::Text(text) => {
                     let event: Value = serde_json::from_str(&text).unwrap();
-                    assert!(event["error"].is_null(), "{event}");
-                    if event["url"] == url && event["title"] == "Reader" {
-                        address |= event["type"] == "addressChange";
-                        loaded |= event["type"] == "load";
+                    assert!(event.get("error").unwrap().is_null(), "{event}");
+                    if *event.get("url").unwrap() == url && *event.get("title").unwrap() == "Reader"
+                    {
+                        address |= *event.get("type").unwrap() == "addressChange";
+                        loaded |= *event.get("type").unwrap() == "load";
                     }
                 }
-                other => panic!("unexpected message {other:?}"),
+                other @ (WsMessage::Ping(_)
+                | WsMessage::Pong(_)
+                | WsMessage::Close(_)
+                | WsMessage::Frame(_)) => panic!("unexpected message {other:?}"),
             }
         }
     })
@@ -777,7 +783,7 @@ async fn chapter_download_stream_preserves_cbz_bytes_and_length() {
     let (status, headers, body) = send(&h.router, "HEAD", uri).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(header(&headers, CONTENT_LENGTH), expected.len().to_string());
-    assert_eq!(body, [] as [u8; 0]);
+    assert_eq!(body, <[u8; 0]>::default());
 }
 
 #[tokio::test]

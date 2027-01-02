@@ -52,7 +52,7 @@ pub(super) async fn enqueue_new(
     while let Some(row) = rows.next().await? {
         users.push(
             i32::try_from(row.get::<i64>(0)?)
-                .map_err(|_| Error::Invalid("user id overflow".to_owned()))?,
+                .map_err(|error| Error::Invalid(format!("user id overflow: {error}")))?,
         );
     }
     drop(rows);

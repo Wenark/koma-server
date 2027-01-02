@@ -154,7 +154,9 @@ impl<'a, T: Transport> KoreaderSync<'a, T> {
         else {
             return Ok(());
         };
-        let _ = self.transport.send(request).await;
+        if let Err(error) = self.transport.send(request).await {
+            eprintln!("service: send failed: {error}");
+        }
         Ok(())
     }
 
@@ -271,7 +273,11 @@ impl<'a, T: Transport> KoreaderSync<'a, T> {
         values.get(key).cloned().or_else(|| {
             self.config.get_json(key).map(|value| match value {
                 serde_json::Value::String(text) => text,
-                other => other.to_string(),
+                other @ (serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::Array(_)
+                | serde_json::Value::Object(_)) => other.to_string(),
             })
         })
     }

@@ -20,6 +20,10 @@ pub struct UploadStore {
     files: Arc<RwLock<HashMap<String, PathBuf>>>,
 }
 
+fn upload_lock_error<T>(error: &std::sync::PoisonError<T>) -> Error {
+    Error::new(format!("Upload store lock poisoned: {error}"))
+}
+
 impl UploadStore {
     #[must_use]
     pub fn new() -> Self {
@@ -30,7 +34,7 @@ impl UploadStore {
         let key = key.into();
         self.files
             .write()
-            .map_err(|_| Error::new("Upload store lock poisoned"))?
+            .map_err(|error| upload_lock_error(&error))?
             .insert(key, path);
         Ok(())
     }
@@ -39,7 +43,7 @@ impl UploadStore {
         let guard = self
             .files
             .read()
-            .map_err(|_| Error::new("Upload store lock poisoned"))?;
+            .map_err(|error| upload_lock_error(&error))?;
         Ok(guard.get(key).cloned())
     }
 
@@ -47,7 +51,7 @@ impl UploadStore {
         let mut guard = self
             .files
             .write()
-            .map_err(|_| Error::new("Upload store lock poisoned"))?;
+            .map_err(|error| upload_lock_error(&error))?;
         Ok(guard.remove(key))
     }
 }

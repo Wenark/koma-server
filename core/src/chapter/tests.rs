@@ -40,7 +40,7 @@ fn temp_dir(label: &str) -> PathBuf {
         "suwayomi_chapter_test_{label}_{}_{id}",
         std::process::id()
     ));
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -276,11 +276,11 @@ fn cbz_file_name_matches_kotlin_jar() {
 #[test]
 fn paginated_from_edge_cases() {
     let empty = paginated_from::<i32>(0, 50, Vec::new());
-    assert_eq!(empty.page, [] as [i32; 0]);
+    assert_eq!(empty.page, <[i32; 0]>::default());
     assert!(!empty.has_next_page);
 
     let zero_factor = paginated_from(0, 0, vec![1, 2, 3]);
-    assert_eq!(zero_factor.page, [] as [i32; 0]);
+    assert_eq!(zero_factor.page, <[i32; 0]>::default());
     assert!(!zero_factor.has_next_page);
 
     let items: Vec<i32> = (0..5).collect();
@@ -293,7 +293,7 @@ fn paginated_from_edge_cases() {
     assert!(!page2.has_next_page);
 
     let page3 = paginated_from(3, 2, items);
-    assert_eq!(page3.page, [] as [i32; 0]);
+    assert_eq!(page3.page, <[i32; 0]>::default());
     assert!(!page3.has_next_page);
 }
 
@@ -306,7 +306,7 @@ fn auto_download_selection_and_dedup() {
 
     let deduped = remove_duplicates(&[ch1_a.clone(), ch1_b.clone(), ch2.clone()], &ch1_b);
     assert_eq!(deduped.len(), 2);
-    assert_eq!(deduped[0].id, 2);
+    assert_eq!(deduped.first().unwrap().id, 2);
 
     let selected = select_new_chapter_ids_to_download(
         &[ch1_a.clone(), ch1_b.clone(), ch2.clone(), ch3.clone()],
@@ -369,14 +369,17 @@ async fn update_chapter_list_database_insert_update_delete_and_migrate() {
         get_count_of_manga_chapters(&conn, manga_id).await.unwrap(),
         2
     );
-    assert_eq!(list[0].url.as_ref(), "/c2");
-    assert_eq!(list[0].index, 2);
-    assert_eq!(list[0].upload_date, 2000);
-    assert_eq!(list[0].scanlator.as_deref(), Some("ScanA"));
-    assert_eq!(list[0].real_url.as_deref(), Some("https://example.test/c2"));
-    assert_eq!(list[1].url.as_ref(), "/c1");
-    assert_eq!(list[1].index, 1);
-    assert_eq!(list[1].scanlator, None);
+    assert_eq!(list.first().unwrap().url.as_ref(), "/c2");
+    assert_eq!(list.first().unwrap().index, 2);
+    assert_eq!(list.first().unwrap().upload_date, 2000);
+    assert_eq!(list.first().unwrap().scanlator.as_deref(), Some("ScanA"));
+    assert_eq!(
+        list.first().unwrap().real_url.as_deref(),
+        Some("https://example.test/c2")
+    );
+    assert_eq!(list.get(1).unwrap().url.as_ref(), "/c1");
+    assert_eq!(list.get(1).unwrap().index, 1);
+    assert_eq!(list.get(1).unwrap().scanlator, None);
 
     modify_chapter(&conn, 1, manga_id, 2, Some(true), Some(true), None, Some(5))
         .await
@@ -389,10 +392,11 @@ async fn update_chapter_list_database_insert_update_delete_and_migrate() {
     let res2 = update_chapter_list_database(&conn, manga_id, updated, &source, |_, _| true)
         .await
         .unwrap();
+    drop(source);
     assert_eq!(res2.deleted_chapter_ids.len(), 1);
     assert_eq!(res2.inserted_chapter_ids.len(), 1);
 
-    let new_c2_id = res2.inserted_chapter_ids[0];
+    let new_c2_id = *res2.inserted_chapter_ids.first().unwrap();
     let mut rows = conn
         .query(
             "SELECT read, bookmark, last_page_read FROM chapteruser WHERE chapter = ? AND user_id = 1",
@@ -483,7 +487,7 @@ async fn modify_chapter_and_progress_and_batch_edit() {
         modify_chapters(&conn, 1, &empty_batch, None, |_, _| Ok(true))
             .await
             .unwrap(),
-        [] as [i32; 0]
+        <[i32; 0]>::default()
     );
 }
 
@@ -491,17 +495,16 @@ async fn modify_chapter_and_progress_and_batch_edit() {
 async fn chapter_meta_crud() {
     let (_db, conn) = setup_db().await;
     let manga_id = seed_manga(&conn, "Meta Manga", "/meta").await;
-    let source = HostSource::test(Arc::new(FakeSource::new(Vec::new())));
     let res = update_chapter_list_database(
         &conn,
         manga_id,
         vec![make_s_chapter("/c1", "Ch 1", 1.0, None, 100)],
-        &source,
+        &HostSource::test(Arc::new(FakeSource::new(Vec::new()))),
         |_, _| true,
     )
     .await
     .unwrap();
-    let ch_id = res.inserted_chapter_ids[0];
+    let ch_id = *res.inserted_chapter_ids.first().unwrap();
 
     modify_chapter_meta(&conn, 1, ch_id, "k1", "v1")
         .await
@@ -540,17 +543,16 @@ async fn delete_downloaded_chapters_multi_user_and_recent_chapters() {
     let (_db, conn) = setup_db().await;
     let user2 = seed_user(&conn, "reader2").await;
     let manga_id = seed_manga(&conn, "Recent Manga", "/recent").await;
-    let source = HostSource::test(Arc::new(FakeSource::new(Vec::new())));
     let res = update_chapter_list_database(
         &conn,
         manga_id,
         vec![make_s_chapter("/c1", "Ch 1", 1.0, None, 100)],
-        &source,
+        &HostSource::test(Arc::new(FakeSource::new(Vec::new()))),
         |_, _| true,
     )
     .await
     .unwrap();
-    let ch_id = res.inserted_chapter_ids[0];
+    let ch_id = *res.inserted_chapter_ids.first().unwrap();
 
     conn.execute(
         "UPDATE chapter SET is_downloaded = 1, fetched_at = 500 WHERE id = ?",
@@ -573,7 +575,7 @@ async fn delete_downloaded_chapters_multi_user_and_recent_chapters() {
     })
     .await
     .unwrap();
-    assert_eq!(removed1, [] as [i32; 0]);
+    assert_eq!(removed1, <[i32; 0]>::default());
     assert_eq!(deleted_calls, 0);
 
     let removed2 = delete_downloaded_chapters(&conn, user2, &[ch_id], |_, _| {
@@ -593,8 +595,8 @@ async fn delete_downloaded_chapters_multi_user_and_recent_chapters() {
     .unwrap();
     let recent = get_recent_chapters(&conn, 1, 0).await.unwrap();
     assert_eq!(recent.page.len(), 1);
-    assert_eq!(recent.page[0].chapter.id, ch_id);
-    assert_eq!(recent.page[0].manga.title, "Recent Manga");
+    assert_eq!(recent.page.first().unwrap().chapter.id, ch_id);
+    assert_eq!(recent.page.first().unwrap().manga.title, "Recent Manga");
 }
 
 #[tokio::test]
@@ -624,7 +626,7 @@ async fn download_ready_and_download_helper_folder_and_cbz() {
     )
     .await
     .unwrap();
-    let ch_id = res.inserted_chapter_ids[0];
+    let ch_id = *res.inserted_chapter_ids.first().unwrap();
 
     modify_chapter(&conn, 1, manga_id, 1, None, None, None, Some(5))
         .await
@@ -679,6 +681,7 @@ async fn download_ready_and_download_helper_folder_and_cbz() {
     let ch_dl = get_chapter_download_ready_by_index(&conn, 1, manga_id, &paths, false, &source)
         .await
         .unwrap();
+    drop(source);
     assert!(ch_dl.downloaded);
     assert_eq!(ch_dl.page_count, 3);
 
@@ -687,24 +690,23 @@ async fn download_ready_and_download_helper_folder_and_cbz() {
         .unwrap();
     assert!(!unchanged);
 
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
 async fn download_helper_archive_and_cbz_operations() {
     let (_db, conn) = setup_db().await;
     let manga_id = seed_manga(&conn, "DL Manga", "/dl").await;
-    let source = HostSource::test(Arc::new(FakeSource::new(Vec::new())));
     let res = update_chapter_list_database(
         &conn,
         manga_id,
         vec![make_s_chapter("/c1", "Ch 1", 1.0, None, 100)],
-        &source,
+        &HostSource::test(Arc::new(FakeSource::new(Vec::new()))),
         |_, _| true,
     )
     .await
     .unwrap();
-    let ch_id = res.inserted_chapter_ids[0];
+    let ch_id = *res.inserted_chapter_ids.first().unwrap();
 
     let dir = temp_dir("dl_helper");
     let paths = ChapterPaths {
@@ -748,5 +750,5 @@ async fn download_helper_archive_and_cbz_operations() {
     assert!(delete_chapter_files(&paths, true).unwrap());
     assert!(!Path::new(&paths.cbz).exists());
 
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }

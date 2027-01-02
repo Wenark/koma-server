@@ -516,8 +516,10 @@ fn compound_components(abs: u128) -> String {
     let first = parts.iter().position(|(value, _)| *value != 0);
     let last = parts.iter().rposition(|(value, _)| *value != 0);
     match (first, last) {
-        (Some(first), Some(last)) => parts[first..=last]
+        (Some(first), Some(last)) => parts
             .iter()
+            .take(last + 1)
+            .skip(first)
             .map(|(_, text)| text.as_str())
             .collect::<Vec<_>>()
             .join(" "),

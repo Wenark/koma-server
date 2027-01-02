@@ -1,4 +1,4 @@
-pub const TOKEN_CASES: &[(&str, &str, Option<&str>)] = &[
+pub(crate) const TOKEN_CASES: &[(&str, &str, Option<&str>)] = &[
     ("http://x/?access_token=abc&state=1", "access_token", Some("abc")),
     ("http://x/?nope&code=12 3", "code", Some("12 3")),
     ("a=1&access_token=\u{65e5}\u{1f600}", "access_token", Some("\u{65e5}\u{1f600}")),
@@ -10,14 +10,14 @@ pub const TOKEN_CASES: &[(&str, &str, Option<&str>)] = &[
     ("access_token=a\n", "access_token", Some("a")),
 ];
 
-pub const SEARCH_CASES: &[(&str, i32, &[&str])] = &[
+pub(crate) const SEARCH_CASES: &[(&str, i32, &[&str])] = &[
     ("{\"data\":{\"Page\":{\"media\":[\n{\"id\":1,\"title\":{\"userPreferred\":\"Tit\\u00e9 \u{1f600}\"},\"coverImage\":{\"large\":\"http://c/1\"},\n\"description\":\"A &amp; B<br>C &lt;x&gt;\",\"format\":\"ONE_SHOT\",\"status\":\"FINISHED\",\n\"startDate\":{\"year\":2020,\"month\":5,\"day\":17},\"chapters\":12,\"averageScore\":75,\n\"staff\":{\"edges\":[\n{\"role\":\"Story & Art\",\"id\":7,\"node\":{\"name\":{\"full\":\"Full\",\"userPreferred\":\"Pref\",\"native\":\"Nat\"}}},\n{\"role\":\"Art\",\"id\":8,\"node\":{\"name\":{\"full\":null,\"userPreferred\":null,\"native\":\"Native\"}}},\n{\"role\":\"Assistant\",\"id\":9,\"node\":{\"name\":{\"full\":\"A\",\"userPreferred\":\"B\",\"native\":\"C\"}}}\n]}},\n{\"id\":2,\"title\":{\"userPreferred\":\"\"},\"coverImage\":{\"large\":\"\"},\n\"description\":null,\"format\":\"MANGA\",\"status\":null,\"startDate\":{\"year\":null,\"month\":null,\"day\":null},\n\"chapters\":null,\"averageScore\":null,\"staff\":{\"edges\":[]}}\n]}}}", 32400, &[
         "N|I0|I2|L1|N|Tit\u{e9} \u{1f600}|D0|I12|D4052c00000000000|I0|L0|L0|https://anilist.co/manga/1|Bfalse|Pref|Pref\u{2}Native|http://c/1|A & B\nC <x>|FINISHED|ONE-SHOT|2020-05-17",
         "N|I0|I2|L2|N||D0|I0|Dbff0000000000000|I0|L0|L0|https://anilist.co/manga/2|Bfalse||||||MANGA|",
     ]),
 ];
 
-pub const SCORE_CASES: &[(&str, u64, &str)] = &[
+pub(crate) const SCORE_CASES: &[(&str, u64, &str)] = &[
     ("POINT_10", 0u64, "0"),
     ("POINT_100", 0u64, "0"),
     ("POINT_5", 0u64, "0"),
@@ -68,5 +68,5 @@ pub const SCORE_CASES: &[(&str, u64, &str)] = &[
     ("NOPE", 4_636_737_291_354_636_288u64, "ERR"),
 ];
 
-pub const OAUTH_JSON: &str = "{\"access_token\":\"tok\",\"token_type\":\"Bearer\",\"expires\":123,\"expires_in\":456}";
-pub const OAUTH_NULL_JSON: &str = "null";
+pub(crate) const OAUTH_JSON: &str = "{\"access_token\":\"tok\",\"token_type\":\"Bearer\",\"expires\":123,\"expires_in\":456}";
+pub(crate) const OAUTH_NULL_JSON: &str = "null";

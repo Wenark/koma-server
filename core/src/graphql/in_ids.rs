@@ -8,7 +8,7 @@ fn in_numeric_ids<T: Copy + Eq + Hash + Display>(column: &str, ids: &[T]) -> Str
     }
     let mut seen = HashSet::with_capacity(ids.len());
     let mut out = String::with_capacity(column.len() + 6 + ids.len() * 8);
-    let _ = write!(out, "{column} IN (");
+    assert!(write!(out, "{column} IN (").is_ok());
     let mut first = true;
     for &id in ids {
         if seen.insert(id) {
@@ -16,7 +16,7 @@ fn in_numeric_ids<T: Copy + Eq + Hash + Display>(column: &str, ids: &[T]) -> Str
                 out.push_str(", ");
             }
             first = false;
-            let _ = write!(out, "{id}");
+            assert!(write!(out, "{id}").is_ok());
         }
     }
     out.push(')');
@@ -33,8 +33,8 @@ pub fn in_i64_ids(column: &str, ids: &[i64]) -> String {
     in_numeric_ids(column, ids)
 }
 
-const IN_BUCKETS: [usize; 6] = [1, 4, 16, 64, 256, 512];
-pub(super) const MAX_IN_BATCH: usize = IN_BUCKETS[IN_BUCKETS.len() - 1];
+pub(super) const MAX_IN_BATCH: usize = 512;
+const IN_BUCKETS: [usize; 6] = [1, 4, 16, 64, 256, MAX_IN_BATCH];
 
 pub(super) fn bound_ids<T: Copy + Into<i64>>(
     column: &str,
@@ -57,7 +57,7 @@ pub(super) fn bound_ids<T: Copy + Into<i64>>(
         params.extend(after.into_iter().map(Integer));
 
         let mut sql = String::with_capacity(column.len() + 6 + 3 * bucket);
-        let _ = write!(sql, "{column} IN (?");
+        assert!(write!(sql, "{column} IN (?").is_ok());
         for _ in 1..bucket {
             sql.push_str(", ?");
         }

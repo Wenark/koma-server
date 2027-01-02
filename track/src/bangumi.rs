@@ -755,7 +755,7 @@ mod tests {
         let results = parse_search(json, TRACKER_ID).expect("parse search");
         assert_eq!(results.len(), 2);
 
-        let first = &results[0];
+        let first = results.first().unwrap();
         assert_eq!(first.tracker_id, TRACKER_ID);
         assert_eq!(first.remote_id, 101);
         assert_eq!(first.title.as_ref(), "中文名");
@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(first.total_chapters, 24);
         assert_eq!(first.start_date.as_ref(), "2020-01-02");
 
-        let second = &results[1];
+        let second = results.get(1).unwrap();
         assert_eq!(second.remote_id, 102);
         assert_eq!(second.title.as_ref(), "Fallback Name");
         assert_eq!(second.cover_url.as_ref(), "");

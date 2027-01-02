@@ -17,9 +17,9 @@ pub const MUSIC_DIR: &str = "music";
 pub fn music_stem(music_key: &str) -> String {
     let digest = Sha256::digest(music_key.as_bytes());
     let mut out = String::with_capacity(16);
-    for byte in &digest[..8] {
+    for byte in digest.iter().take(8) {
         use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
+        assert!(write!(&mut out, "{byte:02x}").is_ok());
     }
     out
 }
@@ -255,6 +255,7 @@ fn archive_images(cbz: &str, archive: &mut Archive) -> Result<Arc<[String]>, Err
         {
             let names = Arc::clone(&entry.names);
             indexes.push_front(entry);
+            drop(indexes);
             return Ok(names);
         }
     }

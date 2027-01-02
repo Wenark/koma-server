@@ -269,10 +269,13 @@ async fn fixture_restore_parity_and_export_bytes() {
     let expected_str = std::fs::read_to_string(&snapshot_path).unwrap();
     let expected: serde_json::Value = serde_json::from_str(&expected_str).unwrap();
     for key in ["full_pass1", "full_pass2", "defaults", "empty"] {
-        let mut cur = current[key].clone();
-        let mut exp = expected[key].clone();
+        let mut cur = current.get(key).unwrap().clone();
+        let mut exp = expected.get(key).unwrap().clone();
         for doc in [&mut cur, &mut exp] {
-            if let Some(rows) = doc["tables"]["usersettings"].as_array_mut() {
+            if let Some(rows) = doc
+                .pointer_mut("/tables/usersettings")
+                .and_then(serde_json::Value::as_array_mut)
+            {
                 for row in rows {
                     if let Some(val) = row.get_mut(2)
                         && let Some(raw) = val.as_str().and_then(|s| s.strip_prefix("T:"))
@@ -293,12 +296,12 @@ async fn fixture_restore_parity_and_export_bytes() {
     ] {
         let cur_bytes = base64::Engine::decode(
             &base64::engine::general_purpose::STANDARD,
-            current[key].as_str().unwrap(),
+            current.get(key).unwrap().as_str().unwrap(),
         )
         .unwrap();
         let exp_bytes = base64::Engine::decode(
             &base64::engine::general_purpose::STANDARD,
-            expected[key].as_str().unwrap(),
+            expected.get(key).unwrap().as_str().unwrap(),
         )
         .unwrap();
         let mut cur_bk = crate::backup::decode_raw(&cur_bytes).unwrap();
@@ -422,6 +425,7 @@ async fn importer_actor_bounded_history_and_cancellation() {
             "expected <= 32 retained jobs, got {retained}"
         );
         importer.shutdown().await;
+        drop(importer);
 
         let cancel = CancellationToken::new();
         let cancel_importer = BackupImporter::with_cancellation(cancel.clone());
@@ -460,6 +464,7 @@ async fn importer_actor_bounded_history_and_cancellation() {
         let count = rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap();
         assert_eq!(count, 0, "cancelled chunk must roll back cleanly");
         cancel_importer.shutdown().await;
+        drop(cancel_importer);
     })
     .await
     .expect("importer actor test timed out");

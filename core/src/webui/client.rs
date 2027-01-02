@@ -41,16 +41,13 @@ pub struct WebUiClient {
     cache: Mutex<Cache>,
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    reason = "mirrors the Kotlin Float progress math exactly"
-)]
 pub(super) fn progress_percent(total: u64, length: i64) -> i32 {
-    (total as f32 / length as f32 * 100.0) as i32
+    suwayomi_track::num::to_int(f64::from(
+        crate::util::to_f32(total) / crate::util::to_f32(length) * 100.0,
+    ))
 }
 
-pub async fn with_retry<T, Fut>(
+pub(crate) async fn with_retry<T, Fut>(
     retry_unit: Duration,
     mut attempt: impl FnMut() -> Fut,
 ) -> Result<T, Error>
@@ -285,7 +282,12 @@ impl WebUiClient {
             .map_err(|error| Error::Io(std::io::Error::other(error)))??;
         let valid = self.is_local_web_ui_valid(flavor, staging.path()).await?;
         let cleanup_path = staging.take_path();
-        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&cleanup_path)).await;
+        crate::util::fs::report_cleanup(
+            tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&cleanup_path))
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(std::convert::identity),
+        );
         Ok(valid)
     }
 
@@ -323,7 +325,7 @@ impl WebUiClient {
             && hex::encode(hash.finalize()) != BUNDLED_WEBUI_SHA256
         {
             drop(writer);
-            let _ = tokio::fs::remove_file(zip_path).await;
+            crate::util::fs::report_cleanup(tokio::fs::remove_file(zip_path).await);
             return Err(Error::InvalidDownload);
         }
         Ok(())
@@ -360,7 +362,7 @@ impl WebUiClient {
             tokio::task::spawn_blocking(move || extract_download(&zip_owned, &stage_owned))
                 .await
                 .map_err(|error| Error::Io(std::io::Error::other(error)))?;
-        let _ = tokio::fs::remove_file(zip_path).await;
+        crate::util::fs::report_cleanup(tokio::fs::remove_file(zip_path).await);
         extract_result?;
         if !self.is_local_web_ui_valid(flavor, staging_dir).await? {
             return Err(Error::InvalidDownload);

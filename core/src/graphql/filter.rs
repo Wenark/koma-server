@@ -278,33 +278,31 @@ pub struct DoubleFilter {
 }
 
 impl DoubleFilter {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "matches Kotlin Double.toFloat()"
-    )]
     #[must_use]
     pub fn to_float_filter(&self) -> FloatFilter {
         let map_vec = |items: &Option<Vec<f64>>| {
-            items
-                .as_ref()
-                .map(|list| list.iter().map(|&value| value as f32).collect())
+            items.as_ref().map(|list| {
+                list.iter()
+                    .map(|&value| crate::util::to_f32(value))
+                    .collect()
+            })
         };
         FloatFilter {
             is_null: self.is_null,
-            equal_to: self.equal_to.map(|value| value as f32),
-            not_equal_to: self.not_equal_to.map(|value| value as f32),
+            equal_to: self.equal_to.map(crate::util::to_f32),
+            not_equal_to: self.not_equal_to.map(crate::util::to_f32),
             not_equal_to_all: map_vec(&self.not_equal_to_all),
             not_equal_to_any: map_vec(&self.not_equal_to_any),
-            distinct_from: self.distinct_from.map(|value| value as f32),
+            distinct_from: self.distinct_from.map(crate::util::to_f32),
             distinct_from_all: map_vec(&self.distinct_from_all),
             distinct_from_any: map_vec(&self.distinct_from_any),
-            not_distinct_from: self.not_distinct_from.map(|value| value as f32),
+            not_distinct_from: self.not_distinct_from.map(crate::util::to_f32),
             r#in: map_vec(&self.r#in),
             not_in: map_vec(&self.not_in),
-            less_than: self.less_than.map(|value| value as f32),
-            less_than_or_equal_to: self.less_than_or_equal_to.map(|value| value as f32),
-            greater_than: self.greater_than.map(|value| value as f32),
-            greater_than_or_equal_to: self.greater_than_or_equal_to.map(|value| value as f32),
+            less_than: self.less_than.map(crate::util::to_f32),
+            less_than_or_equal_to: self.less_than_or_equal_to.map(crate::util::to_f32),
+            greater_than: self.greater_than.map(crate::util::to_f32),
+            greater_than_or_equal_to: self.greater_than_or_equal_to.map(crate::util::to_f32),
         }
     }
 }

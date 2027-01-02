@@ -63,10 +63,12 @@ impl SourceOrderBy {
         };
         match self {
             Self::Id => {
-                let id = cursor
-                    .value()
-                    .parse::<i64>()
-                    .map_err(|_| Error::new(format!("Invalid cursor: {}", cursor.value())))?;
+                let id = cursor.value().parse::<i64>().map_err(|error| {
+                    crate::graphql::errors::with_source(
+                        format!("Invalid cursor: {}", cursor.value()),
+                        error,
+                    )
+                })?;
                 let op = if is_greater { ">" } else { "<" };
                 Ok(SqlFragment::new(
                     format!("source.id {op} ?"),
@@ -75,9 +77,12 @@ impl SourceOrderBy {
             }
             Self::Name | Self::Lang => {
                 let (key_str, val_str) = cursor_key_value(cursor);
-                let id = key_str
-                    .parse::<i64>()
-                    .map_err(|_| Error::new(format!("Invalid cursor: {}", cursor.value())))?;
+                let id = key_str.parse::<i64>().map_err(|error| {
+                    crate::graphql::errors::with_source(
+                        format!("Invalid cursor: {}", cursor.value()),
+                        error,
+                    )
+                })?;
                 let col = self.column();
                 let val = SqlValue::Text(val_str.to_owned());
                 let id_val = SqlValue::Integer(id);
@@ -388,6 +393,7 @@ impl SourceQueryRoot {
             .get(sid)
             .ok_or_else(|| Error::new(format!("Source not found: {sid}")))?;
         let resolved = source.resolve(&url).await?;
+        drop(source);
         let ResolvedResource::Manga { manga, chapter } = resolved;
         let page = MangasPage {
             mangas: vec![manga],

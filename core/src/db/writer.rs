@@ -45,13 +45,13 @@ pub(super) struct Session {
     failed: Arc<AtomicBool>,
 }
 
-fn closed() -> Error {
-    Error::Misuse("database writer is closed".to_owned())
+fn closed(error: impl std::fmt::Display) -> Error {
+    Error::Misuse(format!("database writer is closed: {error}"))
 }
 
-fn busy(sql: &str) -> Error {
+fn busy(sql: &str, error: &tokio::time::error::Elapsed) -> Error {
     Error::Busy(format!(
-        "database writer busy for more than {}s waiting for: {sql}",
+        "database writer busy for more than {}s waiting for: {sql} ({error})",
         WRITE_WAIT_TIMEOUT.as_secs()
     ))
 }
@@ -73,12 +73,15 @@ impl DbWriter {
             .send(Command::Shutdown { reply })
             .await
             .is_ok()
+            && let Err(error) = done.await
         {
-            let _ = done.await;
+            eprintln!("writer: done failed: {error}");
         }
         let handle = self.handle.lock().await.take();
-        if let Some(handle) = handle {
-            let _ = handle.await;
+        if let Some(handle) = handle
+            && let Err(error) = handle.await
+        {
+            eprintln!("writer: handle failed: {error}");
         }
     }
 
@@ -92,11 +95,11 @@ impl DbWriter {
                     jobs: receive,
                 })
                 .await
-                .map_err(|_| closed())?;
-            started_receive.await.map_err(|_| closed())
+                .map_err(closed)?;
+            started_receive.await.map_err(closed)
         })
         .await
-        .map_err(|_| busy(sql))??;
+        .map_err(|error| busy(sql, &error))??;
         Ok(Session {
             jobs: send,
             failed: Arc::new(AtomicBool::new(false)),
@@ -119,12 +122,12 @@ impl DbWriter {
                     job,
                 })
                 .await
-                .map_err(|_| closed())?;
-            started_receive.await.map_err(|_| closed())
+                .map_err(closed)?;
+            started_receive.await.map_err(closed)
         })
         .await
-        .map_err(|_| busy(sql))??;
-        reply.await.map_err(|_| closed())?
+        .map_err(|error| busy(sql, &error))??;
+        reply.await.map_err(closed)?
     }
 }
 
@@ -147,19 +150,26 @@ impl Session {
                 operation(conn).await
             })
         });
-        self.jobs.send(job).map_err(|_| closed())?;
-        reply.await.map_err(|_| closed())?
+        self.jobs.send(job).map_err(closed)?;
+        reply.await.map_err(closed)?
     }
 
     pub(super) fn rollback(&self, sql: String, active: Arc<AtomicBool>) {
         let failed = Arc::clone(&self.failed);
-        let _ = self.jobs.send(Box::new(move |conn| {
-            Box::pin(async move {
-                if active.load(Ordering::Acquire) && conn.execute_batch(sql).await.is_err() {
-                    failed.store(true, Ordering::Release);
-                }
-            })
-        }));
+        if self
+            .jobs
+            .send(Box::new(move |conn| {
+                Box::pin(async move {
+                    if active.load(Ordering::Acquire) && conn.execute_batch(sql).await.is_err() {
+                        failed.store(true, Ordering::Release);
+                    }
+                })
+            }))
+            .is_err()
+        {
+            self.failed.store(true, Ordering::Release);
+            eprintln!("database writer closed before rollback");
+        }
     }
 }
 
@@ -173,8 +183,10 @@ where
     let (send, receive) = oneshot::channel();
     let job: Job = Box::new(move |conn| {
         Box::pin(async move {
-            if !send.is_closed() {
-                let _ = send.send(operation(conn).await);
+            if !send.is_closed()
+                && let Err(Err(error)) = send.send(operation(conn).await)
+            {
+                eprintln!("database request failed after cancellation: {error}");
             }
         })
     });
@@ -208,7 +220,9 @@ async fn run(db: Database, mut conn: Connection, mut commands: mpsc::Receiver<Co
                 if let Err(error) = checkpoint(&conn).await {
                     eprintln!("database checkpoint: {error}");
                 }
-                let _ = reply.send(());
+                if reply.send(()).is_err() {
+                    eprintln!("writer: reply receiver closed");
+                }
                 return;
             }
         }

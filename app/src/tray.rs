@@ -58,7 +58,9 @@ fn run_tray(
     };
     let menu_proxy = event_loop.create_proxy();
     MenuEvent::set_event_handler(Some(move |event| {
-        let _ = menu_proxy.send_event(UserEvent::Menu(event));
+        if menu_proxy.send_event(UserEvent::Menu(event)).is_err() {
+            eprintln!("Warning: failed to deliver tray menu event");
+        }
     }));
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = event_loop.create_proxy();
@@ -521,8 +523,13 @@ impl TrayApp {
 
     fn finish(&mut self, loop_result: Result<(), Error>) -> TrayRun {
         if self.unavailable {
-            if let Some(server) = self.server.take() {
-                let _ = server.quit();
+            if let Some(server) = self.server.take()
+                && let Err(error) = server.quit()
+            {
+                crate::log_warning(
+                    &self.root,
+                    &format!("Warning: failed to stop server during tray fallback: {error}"),
+                );
             }
             return TrayRun::Unavailable;
         }
@@ -580,7 +587,8 @@ fn decode_tray_icon() -> Result<Icon, Error> {
 }
 
 fn fallback_tray_icon() -> Result<Icon, Error> {
-    let pixel_count = (TRAY_ICON_SIZE as usize) * (TRAY_ICON_SIZE as usize);
+    let side = usize::try_from(TRAY_ICON_SIZE).map_err(|error| Error::Tray(error.to_string()))?;
+    let pixel_count = side * side;
     let mut rgba = Vec::with_capacity(pixel_count * 4);
     for _ in 0..pixel_count {
         rgba.extend_from_slice(&[0x3B, 0x82, 0xF6, 0xFF]);

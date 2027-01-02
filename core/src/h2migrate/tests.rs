@@ -21,7 +21,7 @@ fn fixtures() -> std::path::PathBuf {
 fn scratch(name: &str) -> std::path::PathBuf {
     let dir =
         std::env::temp_dir().join(format!("suwayomi-h2migrate-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -39,7 +39,7 @@ fn run_h2_sql(h2_path: &Path, sql: &str) {
         .arg(&script)
         .output()
         .unwrap();
-    let _ = std::fs::remove_file(&script);
+    std::fs::remove_file(&script).unwrap();
     assert!(
         output.status.success(),
         "RunScript failed: {}",
@@ -167,7 +167,7 @@ async fn migrates_the_original_database_row_for_row() {
             .unwrap();
     let db = crate::db::open(turso_path.to_str().unwrap()).await.unwrap();
     let conn = db.connection();
-    for (table, rows) in expected["tables"].as_object().unwrap() {
+    for (table, rows) in expected.get("tables").unwrap().as_object().unwrap() {
         let mut expected_rows = rows.as_array().unwrap().clone();
         if table == "chapter" {
             expected_rows.iter_mut().for_each(as_original_float);
@@ -181,7 +181,7 @@ async fn migrates_the_original_database_row_for_row() {
             "{table}"
         );
     }
-    for (table, base) in expected["identities"].as_object().unwrap() {
+    for (table, base) in expected.get("identities").unwrap().as_object().unwrap() {
         let schema = format!(
             "SELECT count(*) FROM sqlite_schema WHERE name = '{table}' AND sql LIKE '%AUTOINCREMENT%'"
         );
@@ -220,6 +220,20 @@ async fn migrates_the_original_database_row_for_row() {
     assert_eq!(report.rows.len(), TABLES.len());
 }
 
+fn fixture_admin(expected: &serde_json::Value) -> AdminCredentials {
+    let credential = |key: &str| {
+        expected
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap()
+            .to_owned()
+    };
+    AdminCredentials {
+        username: credential("admin_username"),
+        password: credential("admin_password"),
+    }
+}
+
 #[tokio::test]
 async fn migrates_m0065_stable_database_row_for_row_against_upstream() {
     let dir = scratch("m0065");
@@ -230,11 +244,7 @@ async fn migrates_m0065_stable_database_row_for_row_against_upstream() {
         &std::fs::read_to_string(fixtures().join("m0065-expected.json")).unwrap(),
     )
     .unwrap();
-    let admin = AdminCredentials {
-        username: expected["admin_username"].as_str().unwrap().to_owned(),
-        password: expected["admin_password"].as_str().unwrap().to_owned(),
-    };
-
+    let admin = fixture_admin(&expected);
     let report = migrate(&h2, &h2_jar(), &turso_path, &admin).await.unwrap();
 
     assert_eq!(std::fs::read(&h2).unwrap(), before);
@@ -243,18 +253,24 @@ async fn migrates_m0065_stable_database_row_for_row_against_upstream() {
 
     let db = crate::db::open(turso_path.to_str().unwrap()).await.unwrap();
     let conn = db.connection();
-    for (table, rows) in expected["tables"].as_object().unwrap() {
+    for (table, rows) in expected.get("tables").unwrap().as_object().unwrap() {
         let mut expected_rows = rows.as_array().unwrap().clone();
         let actual_rows = stored_rows(&conn, table).await;
         if table == "useraccount" {
-            assert_eq!(actual_rows.len(), 1);
-            assert_eq!(actual_rows[0]["id"], expected_rows[0]["id"]);
-            assert_eq!(actual_rows[0]["username"], expected_rows[0]["username"]);
-            assert_eq!(
-                actual_rows[0]["session_version"],
-                expected_rows[0]["session_version"]
-            );
-            let stored_hash = actual_rows[0]["password"].as_str().unwrap();
+            let [actual] = actual_rows.as_slice() else {
+                panic!("expected one admin account")
+            };
+            let [expected] = expected_rows.as_slice() else {
+                panic!("expected one admin fixture")
+            };
+            for field in ["id", "username", "session_version"] {
+                assert_eq!(
+                    actual.get(field).unwrap(),
+                    expected.get(field).unwrap(),
+                    "{field}"
+                );
+            }
+            let stored_hash = actual.get("password").unwrap().as_str().unwrap();
             assert!(
                 crate::user::bcrypt::verify(stored_hash, &admin.password).await,
                 "bcrypt hash should verify against configured admin password"
@@ -337,8 +353,20 @@ async fn migrates_m0065_with_default_admin_credentials_when_blank() {
     let conn = db.connection();
     let users = stored_rows(&conn, "useraccount").await;
     assert_eq!(users.len(), 1);
-    assert_eq!(users[0]["username"], "admin");
-    assert!(crate::user::bcrypt::verify(users[0]["password"].as_str().unwrap(), "password").await);
+    assert_eq!(*users.first().unwrap().get("username").unwrap(), "admin");
+    assert!(
+        crate::user::bcrypt::verify(
+            users
+                .first()
+                .unwrap()
+                .get("password")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "password"
+        )
+        .await
+    );
 }
 
 #[tokio::test]
@@ -473,7 +501,7 @@ fn classifies_supported_and_unsupported_versions() {
 #[test]
 fn finds_h2_jar_and_bundled_java() {
     let dir = std::env::temp_dir().join(format!("suwayomi-h2jar-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("other.jar"), b"").unwrap();
@@ -504,7 +532,7 @@ fn finds_h2_jar_and_bundled_java() {
         java_candidates(Some(&bin)),
         vec![PathBuf::from("java"), bundled]
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -541,7 +569,7 @@ async fn falls_back_to_next_java_candidate_when_earlier_candidate_fails() {
     .await
     .unwrap();
     assert_eq!(report.rows.len(), TABLES.len());
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
@@ -559,7 +587,7 @@ async fn failed_migration_cleans_up_new_turso_and_export_dir() {
     assert!(matches!(err, Error::Invalid(_)));
     assert!(!turso_path.exists());
     assert!(!turso_path.with_extension("h2-export").exists());
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[tokio::test]
@@ -579,5 +607,5 @@ async fn missing_java_returns_clear_error_and_cleans_up() {
     assert!(matches!(err, Error::MissingJava), "{err:?}");
     assert!(err.to_string().contains("Java runtime not found"));
     assert!(!turso_path.exists());
-    let _ = std::fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }

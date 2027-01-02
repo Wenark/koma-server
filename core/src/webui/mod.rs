@@ -51,7 +51,7 @@ pub enum Error {
     InvalidDownload,
     BundledWebUiMissing,
     UnableToSetup,
-    Config(String),
+    Config(crate::config::Error),
 }
 
 impl Display for Error {
@@ -76,7 +76,7 @@ impl Display for Error {
             Self::InvalidDownload => formatter.write_str("Download is invalid"),
             Self::BundledWebUiMissing => formatter.write_str("No bundled webUI version found"),
             Self::UnableToSetup => formatter.write_str("Unable to setup a webUI"),
-            Self::Config(message) => formatter.write_str(message),
+            Self::Config(error) => write!(formatter, "{error}"),
         }
     }
 }
@@ -88,7 +88,20 @@ impl std::error::Error for Error {
             Self::Zip(error) => Some(error),
             Self::Json(error) => Some(error),
             Self::Http(error) => Some(error),
-            _ => None,
+            Self::Config(error) => Some(error),
+            Self::InvalidInteger
+            | Self::EmptyVersion
+            | Self::InvalidMapping
+            | Self::NoCompatibleVersion
+            | Self::InvalidPreviewTag
+            | Self::FailedCurrentVersion
+            | Self::UnsupportedSocksVersion(_)
+            | Self::InvalidSocksPort
+            | Self::InvalidSocksHost
+            | Self::InvalidAbout
+            | Self::InvalidDownload
+            | Self::BundledWebUiMissing
+            | Self::UnableToSetup => None,
         }
     }
 }

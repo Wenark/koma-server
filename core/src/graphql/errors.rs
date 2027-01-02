@@ -67,6 +67,16 @@ impl From<TryFromIntError> for Error {
     }
 }
 
+pub(super) fn with_source(
+    message: impl Into<String>,
+    source: impl std::error::Error + Send + Sync + 'static,
+) -> GraphqlError {
+    GraphqlError {
+        source: Some(std::sync::Arc::new(source)),
+        ..GraphqlError::new(message)
+    }
+}
+
 pub(crate) const NO_LOCATIONS: &str = "noLocations";
 
 pub(crate) fn loader_not_found(message: impl Into<String>) -> GraphqlError {

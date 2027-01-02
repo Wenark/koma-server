@@ -28,7 +28,7 @@ fn temp_dir(name: &str) -> PathBuf {
         "suwayomi-storage-{name}-{}-{id}",
         std::process::id()
     ));
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
     fs::create_dir_all(&dir).expect("temp dir");
     dir
 }
@@ -290,7 +290,7 @@ fn save_image_matches_original_type_detection() {
             case.fixture,
             case.mime
         );
-        let _ = fs::remove_dir_all(&dir);
+        crate::remove_test_dir(&dir);
     }
 }
 
@@ -305,7 +305,7 @@ fn save_image_replaces_an_existing_file() {
     assert_eq!(mime, "image/jpeg");
     assert_eq!(fs::read(&saved_path).expect("saved"), b"new-image");
     assert_eq!(files_in_dir(&dir), vec!["1.jpg"]);
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn find_file_name_matches_original_lookup() {
             .as_deref()
             .map(|path| path.rsplit('/').next().unwrap_or_default().to_owned());
         assert_eq!(found_name.as_deref(), case.expected, "{:?}", case.entries);
-        let _ = fs::remove_dir_all(&dir);
+        crate::remove_test_dir(&dir);
     }
     let missing = temp_dir("missing").join("does-not-exist");
     assert_eq!(
@@ -351,7 +351,7 @@ fn cached_image_response_derives_mime_from_name() {
         let (bytes, mime) = get_cached_image_response(&cached, &file_path).expect("cached");
         assert_eq!(bytes, b"bytes");
         assert_eq!(mime, case.mime, "{}", case.cached);
-        let _ = fs::remove_dir_all(&dir);
+        crate::remove_test_dir(&dir);
     }
 }
 
@@ -364,7 +364,7 @@ fn get_image_response_fetches_when_nothing_is_cached() {
     assert_eq!(mime, "image/jpeg");
     assert_eq!(bytes, b"new-image");
     assert_eq!(files_in_dir(&dir), vec!["1.jpg"]);
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -378,7 +378,7 @@ fn get_image_response_uses_fresh_cache_without_fetching() {
     .expect("cached");
     assert_eq!(mime, "image/jpg");
     assert_eq!(bytes, b"old-image");
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn get_image_response_uses_cache_when_stale_before_is_zero() {
         get_image_response(&dir.to_string_lossy(), "1", 0, || panic!("must not fetch"))
             .expect("cached");
     assert_eq!(bytes, b"old-image");
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -406,7 +406,7 @@ fn get_image_response_replaces_stale_cache_when_body_differs() {
     assert_eq!(files_in_dir(&dir), vec!["1.jpg"]);
     assert_eq!(fs::read(dir.join("1.jpg")).expect("read"), b"new-image");
     assert!(modified_millis(&dir.join("1.jpg")) >= 5000);
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -420,7 +420,7 @@ fn get_image_response_removes_old_file_when_extension_changes() {
     assert_eq!(mime, "image/png");
     assert_eq!(bytes, b"new-image");
     assert_eq!(files_in_dir(&dir), vec!["1.png"]);
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -434,7 +434,7 @@ fn get_image_response_refreshes_timestamp_when_body_is_identical() {
     assert_eq!(bytes, b"old-image");
     assert_eq!(files_in_dir(&dir), vec!["1.jpg"]);
     assert!(modified_millis(&dir.join("1.jpg")) >= 5000);
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -450,7 +450,7 @@ fn get_image_response_keeps_stale_cache_when_fetch_fails() {
     assert_eq!(bytes, b"old-image");
     assert_eq!(files_in_dir(&dir), vec!["1.jpg"]);
     assert_eq!(modified_millis(&dir.join("1.jpg")), 1000);
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -464,7 +464,7 @@ fn get_image_response_keeps_stale_cache_when_response_is_not_successful() {
     assert_eq!(bytes, b"old-image");
     assert_eq!(files_in_dir(&dir), vec!["1.jpg"]);
     assert_eq!(modified_millis(&dir.join("1.jpg")), 1000);
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -476,7 +476,7 @@ fn get_image_response_propagates_fetch_failure_without_cache() {
     .expect_err("error");
     assert_eq!(error.to_string(), "source unavailable");
     assert_eq!(files_in_dir(&dir), Vec::<String>::new());
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -488,7 +488,7 @@ fn get_image_response_propagates_non_successful_response_without_cache() {
     assert!(matches!(error, super::Error::Request(500)));
     assert_eq!(error.to_string(), "request error! 500");
     assert_eq!(files_in_dir(&dir), Vec::<String>::new());
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -501,7 +501,7 @@ fn get_image_response_downloads_again_when_only_a_tmp_file_exists() {
     assert_eq!(bytes, b"new-image");
     assert!(!dir.join("1.tmp").exists());
     assert_eq!(files_in_dir(&dir), vec!["1.jpg"]);
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -511,7 +511,7 @@ fn clear_cached_image_removes_the_found_file() {
     clear_cached_image(&dir.to_string_lossy(), "1");
     assert_eq!(files_in_dir(&dir), Vec::<String>::new());
     clear_cached_image(&dir.to_string_lossy(), "1");
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]

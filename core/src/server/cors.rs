@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 #[must_use]
-pub fn preflight(headers: &HeaderMap, origin: &HeaderValue) -> Response {
+pub(crate) fn preflight(headers: &HeaderMap, origin: &HeaderValue) -> Response {
     let mut response = (StatusCode::OK, [(CONTENT_TYPE, "text/plain")], "").into_response();
     let target = response.headers_mut();
     target.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
@@ -20,7 +20,7 @@ pub fn preflight(headers: &HeaderMap, origin: &HeaderValue) -> Response {
     response
 }
 
-pub fn apply_to(response: &mut Response, origin: HeaderValue) {
+pub(crate) fn apply_to(response: &mut Response, origin: HeaderValue) {
     let headers = response.headers_mut();
     headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin);
     headers.append(VARY, HeaderValue::from_static("Origin"));

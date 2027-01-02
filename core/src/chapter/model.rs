@@ -207,9 +207,9 @@ pub struct MangaChapter {
 pub(crate) fn text(row: &Row, index: usize) -> Result<String> {
     match row.get_value(index)? {
         Value::Text(value) => Ok(value),
-        value => Err(Error::Invalid(format!(
-            "expected text at column {index}, got {value:?}"
-        ))),
+        value @ (Value::Null | Value::Integer(_) | Value::Real(_) | Value::Blob(_)) => Err(
+            Error::Invalid(format!("expected text at column {index}, got {value:?}")),
+        ),
     }
 }
 
@@ -217,40 +217,35 @@ pub(crate) fn optional_text(row: &Row, index: usize) -> Result<Option<String>> {
     match row.get_value(index)? {
         Value::Null => Ok(None),
         Value::Text(value) => Ok(Some(value)),
-        value => Err(Error::Invalid(format!(
-            "expected text or null at column {index}, got {value:?}"
-        ))),
+        value @ (Value::Integer(_) | Value::Real(_) | Value::Blob(_)) => Err(Error::Invalid(
+            format!("expected text or null at column {index}, got {value:?}"),
+        )),
     }
 }
 
 pub(crate) fn integer(row: &Row, index: usize) -> Result<i64> {
     match row.get_value(index)? {
         Value::Integer(value) => Ok(value),
-        value => Err(Error::Invalid(format!(
-            "expected integer at column {index}, got {value:?}"
-        ))),
+        value @ (Value::Null | Value::Real(_) | Value::Text(_) | Value::Blob(_)) => Err(
+            Error::Invalid(format!("expected integer at column {index}, got {value:?}")),
+        ),
     }
 }
 
 pub(crate) fn integer_i32(row: &Row, index: usize) -> Result<i32> {
     i32::try_from(integer(row, index)?)
-        .map_err(|_| Error::Invalid(format!("integer out of range at column {index}")))
+        .map_err(|error| Error::Invalid(format!("integer out of range at column {index}: {error}")))
 }
 
 pub(crate) fn boolean(row: &Row, index: usize) -> Result<bool> {
     Ok(integer(row, index)? != 0)
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "SQLite REAL/INTEGER is 64-bit while ChapterTable.chapter_number is Kotlin Float (f32)"
-)]
 pub(crate) fn float_f32(row: &Row, index: usize) -> Result<f32> {
     match row.get_value(index)? {
-        Value::Real(value) => Ok(value as f32),
-        Value::Integer(value) => Ok(value as f32),
-        value => Err(Error::Invalid(format!(
+        Value::Real(value) => Ok(crate::util::to_f32(value)),
+        Value::Integer(value) => Ok(crate::util::to_f32(value)),
+        value @ (Value::Null | Value::Text(_) | Value::Blob(_)) => Err(Error::Invalid(format!(
             "expected real at column {index}, got {value:?}"
         ))),
     }

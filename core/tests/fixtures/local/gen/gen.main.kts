@@ -367,12 +367,12 @@ fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.to
 fun rel(root: File, path: File): String = path.relativeTo(root).invariantSeparatorsPath
 
 val out = StringBuilder()
-out.append("pub struct ExpectedManga {\n")
+out.append("pub(crate) struct ExpectedManga {\n")
 out.append("    pub title: &'static str,\n    pub url: &'static str,\n")
 out.append("    pub thumbnail: Option<&'static str>,\n    pub author: Option<&'static str>,\n")
 out.append("    pub artist: Option<&'static str>,\n    pub description: Option<&'static str>,\n")
 out.append("    pub genre: Option<&'static str>,\n    pub status: i32,\n}\n\n")
-out.append("pub struct SearchCase {\n")
+out.append("pub(crate) struct SearchCase {\n")
 out.append("    pub name: &'static str,\n    pub filter: &'static str,\n    pub query: &'static str,\n")
 out.append("    pub has_next_page: bool,\n    pub mangas: &'static [ExpectedManga],\n}\n\n")
 
@@ -420,7 +420,7 @@ recordSearch("query_a", "popular_asc", FilterList(OrderBy.Popular()), "a", false
 recordSearch("query_omega", "popular_asc", FilterList(OrderBy.Popular()), "Ω", false)
 recordSearch("query_empty_name", "popular_asc", FilterList(OrderBy.Popular()), "  ", false)
 
-out.append("pub const SEARCH_CASES: &[SearchCase] = &[\n")
+out.append("pub(crate) const SEARCH_CASES: &[SearchCase] = &[\n")
 searchCases.forEach { out.append("    $it,\n") }
 out.append("];\n\n")
 
@@ -428,13 +428,13 @@ val mangaNames = library.listFiles()!!.filter { it.isDirectory && !it.name.start
     .map { it.name }
     .sorted()
 
-out.append("pub struct ExpectedChapter {\n")
+out.append("pub(crate) struct ExpectedChapter {\n")
 out.append("    pub url: &'static str,\n    pub name: &'static str,\n")
 out.append("    pub chapter_number_bits: u32,\n    pub date_upload: i64,\n")
 out.append("    pub scanlator: Option<&'static str>,\n}\n\n")
-out.append("pub struct ChapterCase {\n    pub manga_url: &'static str,\n")
+out.append("pub(crate) struct ChapterCase {\n    pub manga_url: &'static str,\n")
 out.append("    pub chapters: &'static [ExpectedChapter],\n}\n\n")
-out.append("pub const CHAPTER_CASES: &[ChapterCase] = &[\n")
+out.append("pub(crate) const CHAPTER_CASES: &[ChapterCase] = &[\n")
 val chapterRoot = freshRoot("chapters")
 run {
     val (source, _) = newSource(chapterRoot)
@@ -470,11 +470,11 @@ val pageUrls = listOf(
     "Format/missing.cbz",
 )
 
-out.append("pub struct PageCase {\n")
+out.append("pub(crate) struct PageCase {\n")
 out.append("    pub chapter_url: &'static str,\n")
 out.append("    pub error: Option<&'static str>,\n")
 out.append("    pub pages: &'static [(usize, &'static str, &'static str)],\n}\n\n")
-out.append("pub const PAGE_CASES: &[PageCase] = &[\n")
+out.append("pub(crate) const PAGE_CASES: &[PageCase] = &[\n")
 run {
     val root = freshRoot("pages")
     val (source, _) = newSource(root)
@@ -513,10 +513,10 @@ out.append("];\n\n")
 
 val detailNames = listOf("Metadata", "Legacy", "Invalid JSON", "Noxml", "Archive Meta", "Fixture A", "Epub")
 
-out.append("pub struct DetailCase {\n")
+out.append("pub(crate) struct DetailCase {\n")
 out.append("    pub manga_url: &'static str,\n    pub manga: ExpectedManga,\n")
 out.append("    pub files_after: &'static [&'static str],\n}\n\n")
-out.append("pub const DETAIL_CASES: &[DetailCase] = &[\n")
+out.append("pub(crate) const DETAIL_CASES: &[DetailCase] = &[\n")
 run {
     val root = freshRoot("details")
     val (source, local) = newSource(root)
@@ -536,11 +536,11 @@ run {
 }
 out.append("];\n\n")
 
-out.append("pub struct SearchFileCase {\n")
+out.append("pub(crate) struct SearchFileCase {\n")
 out.append("    pub manga_url: &'static str,\n")
 out.append("    pub files: &'static [&'static str],\n")
 out.append("    pub cover_hex: Option<&'static str>,\n}\n\n")
-out.append("pub const SEARCH_FILES: &[SearchFileCase] = &[\n")
+out.append("pub(crate) const SEARCH_FILES: &[SearchFileCase] = &[\n")
 run {
     val root = freshRoot("search-files")
     val (source, local) = newSource(root)
@@ -557,11 +557,11 @@ run {
 }
 out.append("];\n\n")
 
-out.append("pub struct FormatCase {\n")
+out.append("pub(crate) struct FormatCase {\n")
 out.append("    pub chapter_url: &'static str,\n")
 out.append("    pub format: Option<&'static str>,\n")
 out.append("    pub error: Option<&'static str>,\n}\n\n")
-out.append("pub const FORMAT_CASES: &[FormatCase] = &[\n")
+out.append("pub(crate) const FORMAT_CASES: &[FormatCase] = &[\n")
 run {
     val root = freshRoot("formats")
     val (source, _) = newSource(root)

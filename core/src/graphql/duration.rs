@@ -129,7 +129,13 @@ impl ScalarType for Duration {
     fn parse(value: Value) -> InputValueResult<Self> {
         match value {
             Value::String(value) => Self::parse(&value).map_err(InputValueError::<Self>::custom),
-            other => Err(InputValueError::<Self>::custom(format!(
+            other @ (Value::Null
+            | Value::Number(_)
+            | Value::Boolean(_)
+            | Value::Binary(_)
+            | Value::Enum(_)
+            | Value::List(_)
+            | Value::Object(_)) => Err(InputValueError::<Self>::custom(format!(
                 "Expected a String input, but it was a '{other}'"
             ))),
         }
@@ -170,11 +176,11 @@ fn parse_duration(value: &str) -> Result<Duration, ()> {
     let length = chars.len();
     let mut index = usize::from(matches!(chars.first(), Some('+' | '-')));
     let has_sign = index > 0;
-    let is_negative = has_sign && chars[0] == '-';
+    let is_negative = chars.first() == Some(&'-');
     if index >= length {
         return Err(());
     }
-    let result = if chars[index] == 'P' {
+    let result = if chars.get(index) == Some(&'P') {
         index += 1;
         if index == length {
             return Err(());
@@ -201,7 +207,7 @@ fn parse_iso_components(chars: &[char], mut index: usize) -> Result<(i128, i128)
     let mut total_millis = 0_i128;
     let mut total_nanos = 0_i128;
     while index < length {
-        if chars[index] == 'T' {
+        if chars.get(index) == Some(&'T') {
             index += 1;
             if is_time || index == length {
                 return Err(());
@@ -211,14 +217,15 @@ fn parse_iso_components(chars: &[char], mut index: usize) -> Result<(i128, i128)
         }
         let start = index;
         while index < length
-            && (chars[index].is_ascii_digit() || matches!(chars[index], '+' | '-' | '.'))
+            && (chars.get(index).is_some_and(char::is_ascii_digit)
+                || matches!(chars.get(index), Some('+' | '-' | '.')))
         {
             index += 1;
         }
         if start == index {
             return Err(());
         }
-        let component: String = chars[start..index].iter().collect();
+        let component: String = chars.get(start..index).ok_or(())?.iter().collect();
         let unit_char = *chars.get(index).ok_or(())?;
         index += 1;
         let unit = iso_unit(unit_char, is_time)?;
@@ -251,7 +258,7 @@ fn parse_default_components(
     let mut previous = None;
     let mut after_first = false;
     let mut allow_spaces = !has_sign;
-    if has_sign && chars[index] == '(' && chars[length - 1] == ')' {
+    if has_sign && chars.get(index) == Some(&'(') && chars.last() == Some(&')') {
         allow_spaces = true;
         index += 1;
         length -= 1;
@@ -263,29 +270,32 @@ fn parse_default_components(
     let mut total_nanos = 0_i128;
     while index < length {
         if after_first && allow_spaces {
-            while index < length && chars[index] == ' ' {
+            while index < length && chars.get(index) == Some(&' ') {
                 index += 1;
             }
         }
         after_first = true;
         let start = index;
-        while index < length && (chars[index].is_ascii_digit() || chars[index] == '.') {
+        while index < length
+            && (chars.get(index).is_some_and(char::is_ascii_digit)
+                || chars.get(index) == Some(&'.'))
+        {
             index += 1;
         }
         if start == index {
             return Err(());
         }
-        let component: String = chars[start..index].iter().collect();
+        let component: String = chars.get(start..index).ok_or(())?.iter().collect();
         let name_start = index;
-        while index < length && chars[index].is_ascii_lowercase() {
+        while index < length && chars.get(index).is_some_and(char::is_ascii_lowercase) {
             index += 1;
         }
-        let unit_name: String = chars[name_start..index].iter().collect();
+        let unit_name: String = chars.get(name_start..index).ok_or(())?.iter().collect();
         let unit = short_unit(&unit_name)?;
         check_order(&mut previous, unit)?;
         let dot = component.find('.').filter(|dot| *dot > 0);
         let whole = dot.map_or(component.as_str(), |dot| &component[..dot]);
-        let whole = whole.parse::<i64>().map_err(|_| ())?;
+        let whole = whole.parse::<i64>().or(Err(()))?;
         match unit {
             Unit::Microseconds => {
                 total_millis += i128::from(whole / 1_000);
@@ -297,7 +307,7 @@ fn parse_default_components(
                 total_millis += i128::from(whole / 1_000_000);
                 total_nanos += i128::from(whole % 1_000_000);
             }
-            _ => {
+            Unit::Milliseconds | Unit::Seconds | Unit::Minutes | Unit::Hours | Unit::Days => {
                 total_millis = add_millis(total_millis, convert_to_millis(whole, unit))?;
             }
         }
@@ -325,12 +335,12 @@ fn fraction_nanos(digits: &str, unit: Unit) -> Result<i128, ()> {
     for byte in digits.bytes().take(used) {
         value = value * 10 + u128::from(byte - b'0');
     }
-    let denominator = 10_u128.pow(u32::try_from(used).map_err(|_| ())?);
+    let denominator = 10_u128.pow(u32::try_from(used).or(Err(()))?);
     let numerator = value.checked_mul(unit.nanos().unsigned_abs()).ok_or(())?;
     let nanos = numerator / denominator;
     let remainder = numerator % denominator;
     let rounded = nanos + u128::from(remainder * 2 >= denominator);
-    i128::try_from(rounded).map_err(|_| ())
+    i128::try_from(rounded).or(Err(()))
 }
 
 fn convert_to_millis(value: i64, unit: Unit) -> i128 {
@@ -425,12 +435,12 @@ fn parse_iso_long(value: &str) -> Result<(i64, i64), ()> {
     if index >= chars.len() {
         return Err(());
     }
-    while index < chars.len() && chars[index] == '0' {
+    while index < chars.len() && chars.get(index) == Some(&'0') {
         index += 1;
     }
     let mut parsed = 0_i64;
     let mut overflow = false;
-    for character in &chars[index..] {
+    for character in chars.iter().skip(index) {
         let Some(digit) = character.to_digit(10) else {
             return Err(());
         };

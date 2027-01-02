@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use crate::graphql::loaders::loader;
 use std::sync::Arc;
 
@@ -405,34 +406,31 @@ async fn graphql_manga_category_chapter_and_loaders_work_end_to_end() {
     let resp = schema.execute(req).await;
     assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
     let data = resp.data.into_json().unwrap();
-    assert_eq!(data["manga"]["title"], json!("One Piece"));
-    assert_eq!(data["manga"]["sourceId"], json!("0"));
-    assert_eq!(
-        data["manga"]["thumbnailUrl"],
-        json!("/api/v1/manga/1/thumbnail")
+    data.assert_at("/manga/title", json!("One Piece"));
+    data.assert_at("/manga/sourceId", json!("0"));
+    data.assert_at("/manga/thumbnailUrl", json!("/api/v1/manga/1/thumbnail"));
+    data.assert_at("/manga/genre", json!(["Action", "Adventure"]));
+    data.assert_at("/manga/status", json!("ONGOING"));
+    data.assert_at("/manga/unreadCount", json!(2));
+    data.assert_at("/manga/downloadCount", json!(1));
+    data.assert_at("/manga/bookmarkCount", json!(1));
+    data.assert_at("/manga/hasDuplicateChapters", json!(true));
+    data.assert_at("/manga/lastReadChapter/id", json!(10));
+    data.assert_at("/manga/latestReadChapter/id", json!(10));
+    data.assert_at("/manga/latestFetchedChapter/id", json!(12));
+    data.assert_at("/manga/latestUploadedChapter/id", json!(12));
+    data.assert_at("/manga/firstUnreadChapter/id", json!(11));
+    data.assert_at("/manga/highestNumberedChapter/id", json!(12));
+    data.assert_at("/manga/chapters/totalCount", json!(3));
+    data.assert_at(
+        "/manga/source/extension/extensionStore/name",
+        json!("Main Repo"),
     );
-    assert_eq!(data["manga"]["genre"], json!(["Action", "Adventure"]));
-    assert_eq!(data["manga"]["status"], json!("ONGOING"));
-    assert_eq!(data["manga"]["unreadCount"], json!(2));
-    assert_eq!(data["manga"]["downloadCount"], json!(1));
-    assert_eq!(data["manga"]["bookmarkCount"], json!(1));
-    assert_eq!(data["manga"]["hasDuplicateChapters"], json!(true));
-    assert_eq!(data["manga"]["lastReadChapter"]["id"], json!(10));
-    assert_eq!(data["manga"]["latestReadChapter"]["id"], json!(10));
-    assert_eq!(data["manga"]["latestFetchedChapter"]["id"], json!(12));
-    assert_eq!(data["manga"]["latestUploadedChapter"]["id"], json!(12));
-    assert_eq!(data["manga"]["firstUnreadChapter"]["id"], json!(11));
-    assert_eq!(data["manga"]["highestNumberedChapter"]["id"], json!(12));
-    assert_eq!(data["manga"]["chapters"]["totalCount"], json!(3));
-    assert_eq!(
-        data["manga"]["source"]["extension"]["extensionStore"]["name"],
-        json!("Main Repo")
-    );
-    assert_eq!(data["category"]["mangas"]["totalCount"], json!(1));
-    assert_eq!(data["globalMeta"]["value"], json!("dark"));
-    assert_eq!(data["user"]["roles"], json!(["ADMIN"]));
-    assert_eq!(data["user"]["permissions"], json!(["MANAGE_USERS"]));
-    assert_eq!(data["userCode"]["createdBy"]["username"], json!("admin"));
+    data.assert_at("/category/mangas/totalCount", json!(1));
+    data.assert_at("/globalMeta/value", json!("dark"));
+    data.assert_at("/user/roles", json!(["ADMIN"]));
+    data.assert_at("/user/permissions", json!(["MANAGE_USERS"]));
+    data.assert_at("/userCode/createdBy/username", json!("admin"));
 }
 
 #[tokio::test]
@@ -495,27 +493,21 @@ async fn graphql_total_count_fast_path_and_trackers_and_status_types() {
     let resp = schema.execute(req).await;
     assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
     let data = resp.data.into_json().unwrap();
-    assert_eq!(data["manga"]["chapters"]["totalCount"], json!(3));
-    assert_eq!(data["manga"]["trackRecords"]["totalCount"], json!(1));
-    assert_eq!(data["category"]["mangas"]["totalCount"], json!(1));
-    assert_eq!(data["extensionStore"]["extensions"]["totalCount"], json!(1));
-    assert_eq!(data["tracker"]["id"], json!(ANILIST));
-    assert_eq!(data["tracker"]["trackRecords"]["totalCount"], json!(1));
-    assert_eq!(data["trackRecord"]["remoteId"], json!("999"));
-    assert_eq!(data["backupStatus"]["state"], json!("RESTORING_MANGA"));
-    assert_eq!(data["downloadStatus"]["state"], json!("STARTED"));
-    assert_eq!(
-        data["downloadStatus"]["queue"][0]["chapter"]["name"],
-        json!("Ch 1")
-    );
-    assert_eq!(
-        data["updateStatus"]["pendingJobs"]["mangas"]["totalCount"],
-        json!(1)
-    );
-    assert_eq!(data["syncStatus"]["state"], json!("SUCCESS"));
-    assert_eq!(data["koSync"]["username"], json!("reader"));
-    assert_eq!(data["webUi"]["channel"], json!("STABLE"));
-    assert_eq!(data["webUiStatus"]["progress"], json!(42));
+    data.assert_at("/manga/chapters/totalCount", json!(3));
+    data.assert_at("/manga/trackRecords/totalCount", json!(1));
+    data.assert_at("/category/mangas/totalCount", json!(1));
+    data.assert_at("/extensionStore/extensions/totalCount", json!(1));
+    data.assert_at("/tracker/id", json!(ANILIST));
+    data.assert_at("/tracker/trackRecords/totalCount", json!(1));
+    data.assert_at("/trackRecord/remoteId", json!("999"));
+    data.assert_at("/backupStatus/state", json!("RESTORING_MANGA"));
+    data.assert_at("/downloadStatus/state", json!("STARTED"));
+    data.assert_at("/downloadStatus/queue/0/chapter/name", json!("Ch 1"));
+    data.assert_at("/updateStatus/pendingJobs/mangas/totalCount", json!(1));
+    data.assert_at("/syncStatus/state", json!("SUCCESS"));
+    data.assert_at("/koSync/username", json!("reader"));
+    data.assert_at("/webUi/channel", json!("STABLE"));
+    data.assert_at("/webUiStatus/progress", json!(42));
 }
 
 #[tokio::test]
@@ -534,5 +526,5 @@ async fn user_loader_denies_cross_user_access_without_manage_users() {
     );
     let resp = schema.execute(req).await;
     assert_eq!(resp.errors.len(), 1);
-    assert_eq!(resp.errors[0].message, "Forbidden");
+    assert_eq!(resp.errors.first().unwrap().message, "Forbidden");
 }

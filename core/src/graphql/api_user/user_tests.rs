@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use std::sync::Arc;
 
 use crate::db::Database;
@@ -64,10 +65,7 @@ async fn seed_user(database: &Arc<Database>, username: &str, password: &str, rol
 async fn user_query_returns_the_caller_or_the_requested_account() {
     let db = database().await;
     let response = run(&schema(), request(&db, admin(), "{ user { id username } }")).await;
-    assert_eq!(
-        response["data"]["user"],
-        json!({"id": 1, "username": "admin"})
-    );
+    response.assert_at("/data/user", json!({"id": 1, "username": "admin"}));
     let response = run(&schema(), request(&db, admin(), "{ user(id: 77) { id } }")).await;
     assert_eq!(errors(&response), vec!["User not found: 77".to_owned()]);
     let response = run(&schema(), request(&db, visitor(), "{ user { id } }")).await;
@@ -89,12 +87,12 @@ async fn users_pages_accounts_and_needs_manage_users() {
     )
     .await;
     assert!(errors(&response).is_empty(), "{response}");
-    assert_eq!(response["data"]["users"]["totalCount"], 3);
+    response.assert_at("/data/users/totalCount", 3);
     assert_eq!(
-        response["data"]["users"]["nodes"].as_array().unwrap().len(),
+        response.at("/data/users/nodes").as_array().unwrap().len(),
         2
     );
-    assert_eq!(response["data"]["users"]["pageInfo"]["hasNextPage"], true);
+    response.assert_at("/data/users/pageInfo/hasNextPage", true);
     let response = run(
         &schema(),
         request(&db, user_with(2, vec![]), "{ users { totalCount } }"),
@@ -116,22 +114,20 @@ async fn create_and_revoke_registration_codes_round_trip_through_user_codes() {
     )
     .await;
     assert!(errors(&response).is_empty(), "{response}");
-    let code = response["data"]["createRegistrationCode"]["code"]
+    let code = response
+        .at("/data/createRegistrationCode/code")
         .as_str()
         .unwrap()
         .to_owned();
-    assert_eq!(
-        response["data"]["createRegistrationCode"]["clientMutationId"],
-        "c1"
-    );
+    response.assert_at("/data/createRegistrationCode/clientMutationId", "c1");
     let listed = run(
         &schema(),
         request(&db, admin(), "{ userCodes { id purpose permissions } }"),
     )
     .await;
-    let codes = listed["data"]["userCodes"].as_array().unwrap();
+    let codes = listed.at("/data/userCodes").as_array().unwrap();
     assert_eq!(codes.len(), 1);
-    let id = codes[0]["id"].as_i64().unwrap();
+    let id = codes.first().unwrap().get("id").unwrap().as_i64().unwrap();
     assert_ne!(code, "");
     let revoked = run(
         &schema(),
@@ -144,7 +140,7 @@ async fn create_and_revoke_registration_codes_round_trip_through_user_codes() {
     .await;
     assert!(errors(&revoked).is_empty(), "{revoked}");
     let after = run(&schema(), request(&db, admin(), "{ userCodes { id } }")).await;
-    assert_eq!(after["data"]["userCodes"], json!([]));
+    after.assert_at("/data/userCodes", json!([]));
     let forbidden = run(
         &schema(),
         request(&db, user_with(2, vec![]), "{ userCodes { id } }"),
@@ -166,7 +162,8 @@ async fn registration_code_redeem_creates_the_account_and_tokens() {
         ),
     )
     .await;
-    let code = issued["data"]["createRegistrationCode"]["code"]
+    let code = issued
+        .at("/data/createRegistrationCode/code")
         .as_str()
         .unwrap()
         .to_owned();
@@ -179,12 +176,10 @@ async fn registration_code_redeem_creates_the_account_and_tokens() {
     )
     .await;
     assert!(errors(&response).is_empty(), "{response}");
-    assert_eq!(
-        response["data"]["redeemRegistrationCode"]["user"]["username"],
-        "carol"
-    );
+    response.assert_at("/data/redeemRegistrationCode/user/username", "carol");
     assert_ne!(
-        response["data"]["redeemRegistrationCode"]["accessToken"]
+        response
+            .at("/data/redeemRegistrationCode/accessToken")
             .as_str()
             .unwrap(),
         ""
@@ -227,8 +222,9 @@ async fn login_and_refresh_token_issue_and_renew_tokens() {
     )
     .await;
     assert!(errors(&ok).is_empty(), "{ok}");
-    assert_eq!(ok["data"]["login"]["clientMutationId"], "l1");
-    let refresh = ok["data"]["login"]["refreshToken"]
+    ok.assert_at("/data/login/clientMutationId", "l1");
+    let refresh = ok
+        .at("/data/login/refreshToken")
         .as_str()
         .unwrap()
         .to_owned();
@@ -258,7 +254,8 @@ async fn login_and_refresh_token_issue_and_renew_tokens() {
     .await;
     assert!(errors(&renewed).is_empty(), "{renewed}");
     assert_ne!(
-        renewed["data"]["refreshToken"]["accessToken"]
+        renewed
+            .at("/data/refreshToken/accessToken")
             .as_str()
             .unwrap(),
         ""
@@ -276,7 +273,7 @@ async fn register_creates_accounts_and_rejects_duplicates() {
     )
     .await;
     assert!(errors(&response).is_empty(), "{response}");
-    assert_eq!(response["data"]["register"]["clientMutationId"], "r1");
+    response.assert_at("/data/register/clientMutationId", "r1");
     let duplicate = run(
         &schema(),
         with_server(request(&db, admin(), mutation), &dir),
@@ -312,7 +309,8 @@ async fn recovery_code_flow_resets_access_for_an_account() {
     )
     .await;
     assert!(errors(&created).is_empty(), "{created}");
-    let code = created["data"]["createRecoveryCode"]["code"]
+    let code = created
+        .at("/data/createRecoveryCode/code")
         .as_str()
         .unwrap()
         .to_owned();
@@ -329,7 +327,7 @@ async fn recovery_code_flow_resets_access_for_an_account() {
     )
     .await;
     assert!(errors(&redeemed).is_empty(), "{redeemed}");
-    assert_eq!(redeemed["data"]["redeemRecoveryCode"]["user"]["id"], target);
+    assert_eq!(*redeemed.at("/data/redeemRecoveryCode/user/id"), target);
     let login_new = run(
         &schema(),
         with_server(
@@ -350,7 +348,7 @@ async fn update_user_changes_permissions_and_guards_the_admin_and_roles() {
     );
     let response = run(&schema(), request(&db, admin(), &update)).await;
     assert!(errors(&response).is_empty(), "{response}");
-    assert_eq!(response["data"]["updateUser"]["user"]["username"], "gina");
+    response.assert_at("/data/updateUser/user/username", "gina");
     let admin_guard = run(
         &schema(),
         request(
@@ -456,7 +454,7 @@ async fn set_password_checks_the_old_password() {
     )
     .await;
     assert!(errors(&ok).is_empty(), "{ok}");
-    assert_eq!(ok["data"]["setPassword"]["clientMutationId"], "p1");
+    ok.assert_at("/data/setPassword/clientMutationId", "p1");
     let admin_guard = run(
         &schema(),
         request(
@@ -488,7 +486,7 @@ async fn user_settings_round_trip_and_reset() {
         ),
     )
     .await;
-    assert!(before["data"]["userSettings"]["updateMangas"].is_boolean());
+    assert!(before.at("/data/userSettings/updateMangas").is_boolean());
     let set = run(
         &schema(),
         request(
@@ -499,11 +497,8 @@ async fn user_settings_round_trip_and_reset() {
     )
     .await;
     assert!(errors(&set).is_empty(), "{set}");
-    assert_eq!(
-        set["data"]["setUserSettings"]["userSettings"]["updateMangas"],
-        true
-    );
-    assert_eq!(set["data"]["setUserSettings"]["clientMutationId"], "s1");
+    set.assert_at("/data/setUserSettings/userSettings/updateMangas", true);
+    set.assert_at("/data/setUserSettings/clientMutationId", "s1");
     let reset = run(
         &schema(),
         request(
@@ -514,10 +509,7 @@ async fn user_settings_round_trip_and_reset() {
     )
     .await;
     assert!(errors(&reset).is_empty(), "{reset}");
-    assert_eq!(
-        reset["data"]["resetUserSettings"]["userSettings"]["updateMangas"],
-        false
-    );
+    reset.assert_at("/data/resetUserSettings/userSettings/updateMangas", false);
     let anon = run(
         &schema(),
         request(&db, visitor(), "{ userSettings { updateMangas } }"),
@@ -536,10 +528,7 @@ async fn server_settings_query_and_mutations_apply_to_config() {
         with_server(request(&db, admin(), "{ settings { ip port } }"), &dir),
     )
     .await;
-    assert_eq!(
-        read["data"]["settings"],
-        json!({"ip": "0.0.0.0", "port": 4567})
-    );
+    read.assert_at("/data/settings", json!({"ip": "0.0.0.0", "port": 4567}));
     let set = run(
         &schema(),
         with_server(
@@ -553,8 +542,8 @@ async fn server_settings_query_and_mutations_apply_to_config() {
     )
     .await;
     assert!(errors(&set).is_empty(), "{set}");
-    assert_eq!(set["data"]["setSettings"]["settings"]["port"], 4600);
-    assert_eq!(set["data"]["setSettings"]["clientMutationId"], "x1");
+    set.assert_at("/data/setSettings/settings/port", 4600);
+    set.assert_at("/data/setSettings/clientMutationId", "x1");
     let masked = run(
         &schema(),
         with_server(
@@ -568,7 +557,7 @@ async fn server_settings_query_and_mutations_apply_to_config() {
     )
     .await;
     assert!(errors(&masked).is_empty(), "{masked}");
-    assert_eq!(masked["data"]["setSettings"]["settings"]["port"], 4567);
+    masked.assert_at("/data/setSettings/settings/port", 4567);
     let reset = run(
         &schema(),
         with_server(
@@ -582,7 +571,7 @@ async fn server_settings_query_and_mutations_apply_to_config() {
     )
     .await;
     assert!(errors(&reset).is_empty(), "{reset}");
-    assert_eq!(reset["data"]["resetSettings"]["settings"]["port"], 4567);
+    reset.assert_at("/data/resetSettings/settings/port", 4567);
     let masked_reset = run(
         &schema(),
         with_server(
@@ -606,7 +595,7 @@ async fn set_settings_rejects_invalid_values_for_admins() {
         &schema(),
         with_server(request(&db, admin(), r#"mutation { setSettings(input: { settings: { electronPath: "." } }) { settings { port } } }"#), &dir),
     ).await;
-    assert!(errors(&blocked)[0].contains("electronPath"));
+    assert!(errors(&blocked).first().unwrap().contains("electronPath"));
     let response = run(
         &schema(),
         with_server(
@@ -620,13 +609,18 @@ async fn set_settings_rejects_invalid_values_for_admins() {
     )
     .await;
     assert_eq!(errors(&response).len(), 1);
-    assert!(errors(&response)[0].starts_with("Validation errors: "));
+    assert!(
+        errors(&response)
+            .first()
+            .unwrap()
+            .starts_with("Validation errors: ")
+    );
     let result = run(
         &schema(),
         request(&db, admin(), "{ userSettings { excludeCompleted } }"),
     )
     .await;
-    assert_eq!(result["data"]["userSettings"]["excludeCompleted"], true);
+    result.assert_at("/data/userSettings/excludeCompleted", true);
 }
 
 #[tokio::test]
@@ -642,7 +636,9 @@ async fn failed_config_writes_roll_back_reader_settings() {
     std::fs::write(file, [255]).unwrap();
     assert_eq!(errors(&execute(set).await).len(), 1);
     assert_eq!(
-        execute(read).await["data"]["userSettings"]["excludeCompleted"],
+        *execute(read)
+            .await
+            .at("/data/userSettings/excludeCompleted"),
         true
     );
     std::fs::write(file, original).unwrap();
@@ -653,7 +649,9 @@ async fn failed_config_writes_roll_back_reader_settings() {
     let reset = execute("mutation { resetSettings(input: {}) { settings { port } } }").await;
     assert_eq!(errors(&reset).len(), 1);
     assert_eq!(
-        execute(read).await["data"]["userSettings"]["excludeCompleted"],
+        *execute(read)
+            .await
+            .at("/data/userSettings/excludeCompleted"),
         false
     );
     assert_eq!(server.i64_value("port"), Some(4600));

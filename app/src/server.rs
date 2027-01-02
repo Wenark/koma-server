@@ -24,14 +24,20 @@ const MAX_BLOCKING_THREADS: usize = 32;
 const HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 const BACKGROUND_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "windows", test)),
+    expect(dead_code, reason = "commands are sent only by the Windows tray")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServerCommand {
     Restart,
     Quit,
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "windows"),
+    expect(dead_code, reason = "events drive the Windows tray view")
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ServerEvent {
     Starting,
@@ -55,7 +61,9 @@ impl Handle {
     }
 
     pub(crate) fn quit(mut self) -> Result<(), Error> {
-        let _ = self.commands.send(ServerCommand::Quit);
+        if self.commands.send(ServerCommand::Quit).is_err() {
+            eprintln!("Warning: failed to send quit command to server thread");
+        }
         self.join()
     }
 
@@ -139,7 +147,12 @@ pub(crate) fn spawn(
                 }
                 Err(error) => Err(Error::Serve(error)),
             };
-            let _ = exit_proxy.send_event(UserEvent::Server(ServerEvent::Exited));
+            if exit_proxy
+                .send_event(UserEvent::Server(ServerEvent::Exited))
+                .is_err()
+            {
+                eprintln!("Warning: failed to notify tray that the server exited");
+            }
             result
         })
         .map_err(Error::Serve)?;
@@ -353,7 +366,9 @@ async fn run_once(
     let token = running.shutdown.http_token();
     if !notifier.emit(ServerEvent::Running { port: running.port }) {
         token.cancel();
-        let _ = serve(running, listener, token).await;
+        if let Err(error) = serve(running, listener, token).await {
+            eprintln!("Warning: server shutdown failed: {error}");
+        }
         return RunOutcome::Quit;
     }
     serve_until_end(running, listener, token, commands, quit, notifier).await
@@ -396,20 +411,26 @@ async fn serve_until_end(
                 quit.cancel();
                 let _ = notifier.emit(ServerEvent::Stopping);
                 token.cancel();
-                let _ = serving.as_mut().await;
+                if let Err(error) = serving.as_mut().await {
+                    eprintln!("Warning: server shutdown failed: {error}");
+                }
                 RunOutcome::Quit
             }
             Some(ServerCommand::Restart) => {
                 let _ = notifier.emit(ServerEvent::Restarting);
                 token.cancel();
-                let _ = serving.as_mut().await;
+                if let Err(error) = serving.as_mut().await {
+                    eprintln!("Warning: server shutdown failed: {error}");
+                }
                 settle_pending(commands, quit)
             }
         },
         () = quit.cancelled() => {
             let _ = notifier.emit(ServerEvent::Stopping);
             token.cancel();
-            let _ = serving.as_mut().await;
+            if let Err(error) = serving.as_mut().await {
+                eprintln!("Warning: server shutdown failed: {error}");
+            }
             RunOutcome::Quit
         }
     }
@@ -463,8 +484,8 @@ fn bind_listener(host: &str, port: u16) -> Result<TcpListener, Error> {
     }
     .map_err(Error::Bind)?;
     #[cfg(unix)]
-    let _ = socket.set_reuseaddr(true);
-    let _ = socket.set_keepalive(true);
+    socket.set_reuseaddr(true).map_err(Error::Bind)?;
+    socket.set_keepalive(true).map_err(Error::Bind)?;
     socket.bind(addr).map_err(Error::Bind)?;
     socket.listen(1024).map_err(Error::Bind)
 }
@@ -475,7 +496,9 @@ async fn serve(
     token: CancellationToken,
 ) -> Result<(), Error> {
     let listener = listener.tap_io(|tcp| {
-        let _ = tcp.set_nodelay(true);
+        if let Err(error) = tcp.set_nodelay(true) {
+            eprintln!("TCP_NODELAY failed: {error}");
+        }
     });
     let drain_token = token.clone();
     let serving = axum::serve(
@@ -498,21 +521,20 @@ async fn serve(
 
 async fn shutdown_signal() {
     #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
     {
-        if let Ok(mut term) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => {
+                if let Err(error) = result {
+                    eprintln!("signal handler failed: {error}");
+                }
             }
-        } else {
-            let _ = tokio::signal::ctrl_c().await;
+            _ = term.recv() => {}
         }
+        return;
     }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        eprintln!("signal handler failed: {error}");
     }
 }
 
@@ -584,7 +606,7 @@ mod tests {
                 .expect("clean supervisor quit");
             assert!(!root.join("active.port").exists());
         });
-        let _ = std::fs::remove_dir_all(cleanup_root);
+        std::fs::remove_dir_all(cleanup_root).expect("cleanup scratch root");
     }
 
     async fn next_running(events: &mut UnboundedReceiver<ServerEvent>) -> u16 {

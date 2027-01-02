@@ -89,6 +89,7 @@ async fn empty_boot_and_idle_sweep_leave_host_uninitialized() {
     );
     registry.evict_idle(Duration::ZERO, Some(Duration::ZERO));
     assert!(!registry.wasm_host.initialized());
+    drop(registry);
     assert!(!dir.path().join("cache").exists());
 }
 
@@ -115,7 +116,10 @@ async fn replaced_engine_is_rejected_after_eviction_and_on_lazy_boot() {
         assert!(error.to_string().contains("SHA-256 mismatch"), "{error}");
         assert!(source.extension.host.components.lock().unwrap().is_empty());
         assert!(source.extension.runtime().component.is_none());
+        drop(source);
     }
+    drop(installed);
+    drop(boot);
     let updated = registry(dir.path());
     load_wasm_files(&updated, vec![path]).await.unwrap();
     assert!(updated.get(1).unwrap().popular(1).await.is_ok());
@@ -156,6 +160,7 @@ async fn eager_install_warms_lazy_boot_and_first_call_hits_disk() {
     assert!(source.extension.runtime().pool.is_empty());
     assert!(!source.popular(1).await.unwrap().has_next_page);
     assert_eq!(cache.cache_hits(), 1);
+    drop(source);
     let update = registry(dir.path());
     assert_eq!(load_wasm_files(&update, vec![path]).await.unwrap(), loaded);
     assert_eq!(update.get(1).unwrap().extension.runtime().pool.len(), 1);
@@ -188,7 +193,7 @@ async fn changed_engine_descriptor_or_schema_forces_manifest_extraction() {
         .unwrap()
         .path();
     let mut cached: serde_json::Value = serde_json::from_slice(&fs::read(&entry).unwrap()).unwrap();
-    cached["schema_version"] = 0.into();
+    *cached.get_mut("schema_version").unwrap() = 0.into();
     fs::write(&entry, cached.to_string()).unwrap();
     let stale = registry(root);
     load_wasm_extensions(&stale, root).await.unwrap();
@@ -237,30 +242,31 @@ async fn idle_eviction_preserves_active_calls_and_replays_preferences() {
     let registry = registry(dir.path());
     load_wasm_extensions(&registry, dir.path()).await.unwrap();
     let source = registry.get(1).unwrap();
-    let extension = &source.extension;
-    let host = &extension.host;
+    let host = &source.extension.host;
     source
         .set_preference(0, PrefValue::Bool(true))
         .await
         .unwrap();
-    assert_eq!(extension.runtime().pool.len(), 1);
+    assert_eq!(source.extension.runtime().pool.len(), 1);
     registry.evict_idle(Duration::MAX, Some(Duration::MAX));
-    assert_eq!(extension.runtime().pool.len(), 1);
+    assert_eq!(source.extension.runtime().pool.len(), 1);
     registry.evict_idle(Duration::ZERO, None);
-    assert!(extension.runtime().pool.is_empty());
-    assert!(extension.runtime().component.is_some());
+    assert!(source.extension.runtime().pool.is_empty());
+    assert!(source.extension.runtime().component.is_some());
     assert!(source.popular(1).await.unwrap().has_next_page);
-    let call = extension.acquire().await.unwrap();
+    let call = source.extension.acquire().await.unwrap();
     registry.evict_idle(Duration::ZERO, Some(Duration::ZERO));
-    assert!(extension.runtime().component.is_some());
+    assert!(source.extension.runtime().component.is_some());
     drop(call);
     assert!(source.popular(1).await.unwrap().has_next_page);
     registry.evict_idle(Duration::MAX, Some(Duration::ZERO));
-    assert!(extension.runtime().pool.is_empty());
-    assert!(extension.runtime().component.is_none());
+    drop(registry);
+    assert!(source.extension.runtime().pool.is_empty());
+    assert!(source.extension.runtime().component.is_none());
     assert!(host.components.lock().unwrap().is_empty());
     assert!(source.popular(1).await.unwrap().has_next_page);
     assert_eq!(host.cache.as_ref().unwrap().cache_hits(), 1);
+    drop(source);
 }
 
 #[tokio::test]
@@ -285,9 +291,12 @@ async fn unregister_releases_only_the_last_shared_component() {
     assert!(two.popular(1).await.is_ok());
     assert_eq!(host.components.lock().unwrap().len(), 1);
     registry.unregister(2);
+    drop(registry);
     assert!(two.extension.runtime().component.is_none());
     assert!(two.extension.runtime().pool.is_empty());
+    drop(two);
     assert!(host.components.lock().unwrap().is_empty());
+    drop(one);
 }
 
 #[cfg(unix)]
@@ -308,6 +317,7 @@ async fn read_only_artifacts_fall_back_to_uncached_loading() {
     let source = registry.get(1).unwrap();
     assert!(source.extension.host.cache.is_none());
     assert!(source.popular(1).await.is_ok());
+    drop(source);
 }
 
 #[tokio::test]
@@ -320,6 +330,7 @@ async fn invalid_cache_root_falls_back_to_uncached_loading() {
     let source = registry.get(1).unwrap();
     assert!(source.extension.host.cache.is_none());
     assert!(source.popular(1).await.is_ok());
+    drop(source);
 }
 
 #[tokio::test]
@@ -346,5 +357,7 @@ async fn staged_site_reloads_from_published_path_on_live_host() {
     ));
     assert!(source.extension.host.cache.is_some());
     live.evict_idle(Duration::ZERO, Some(Duration::ZERO));
+    drop(live);
     assert!(source.popular(1).await.is_ok());
+    drop(source);
 }

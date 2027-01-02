@@ -36,11 +36,8 @@ fn is_case_ignorable(c: char) -> bool {
 }
 
 fn is_final_sigma(chars: &[char], index: usize) -> bool {
-    let mut before = index;
     let mut cased_before = false;
-    while before > 0 {
-        before -= 1;
-        let c = chars[before];
+    for &c in chars.iter().take(index).rev() {
         if is_case_ignorable(c) {
             continue;
         }
@@ -180,8 +177,8 @@ fn number_at(s: &str, start: usize) -> Option<NumberMatch<'_>> {
 fn first_number(s: &str) -> Option<NumberMatch<'_>> {
     let bytes = s.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_digit()
+    while let Some(byte) = bytes.get(i) {
+        if byte.is_ascii_digit()
             && let Some(found) = number_at(s, i)
         {
             return Some(found);
@@ -195,8 +192,8 @@ fn first_and_has_second(s: &str) -> (Option<NumberMatch<'_>>, bool) {
     let bytes = s.as_bytes();
     let mut i = 0;
     let mut first = None;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_digit()
+    while let Some(byte) = bytes.get(i) {
+        if byte.is_ascii_digit()
             && let Some(found) = number_at(s, i)
         {
             if first.is_some() {
@@ -236,12 +233,12 @@ fn unwanted_at_utf8(s: &str, start: usize) -> Option<usize> {
     const V_KEYWORDS: [&[u8]; 5] = [b"v", b"ver", b"vol", b"version", b"volume"];
     const S_KEYWORDS: [&[u8]; 2] = [b"season", b"s"];
     let bytes = s.as_bytes();
-    let candidates: &[&[u8]] = match bytes[start] {
+    let candidates: &[&[u8]] = match bytes.get(start)? {
         b'v' => &V_KEYWORDS,
         b's' => &S_KEYWORDS,
         _ => return None,
     };
-    let tail = &bytes[start..];
+    let tail = bytes.get(start..)?;
     for keyword in candidates {
         if !tail.starts_with(keyword) {
             continue;
@@ -278,10 +275,9 @@ fn remove_unwanted(s: &str) -> Cow<'_, str> {
     let mut out: Option<String> = None;
     let mut last_copied = 0;
     let mut i = 0;
-    while i < bytes.len() {
-        let byte = bytes[i];
+    while let Some(&byte) = bytes.get(i) {
         if (byte == b'v' || byte == b's')
-            && (i == 0 || !is_word_byte(bytes[i - 1]))
+            && (i == 0 || !bytes.get(i - 1).is_some_and(|&b| is_word_byte(b)))
             && let Some(end) = unwanted_at_utf8(s, i)
         {
             let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
@@ -306,19 +302,17 @@ fn remove_unwanted_whitespace(s: &str) -> Cow<'_, str> {
     let mut out: Option<String> = None;
     let mut last_copied = 0;
     let mut i = 0;
-    while i < bytes.len() {
-        if matches!(bytes[i], b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') {
-            let rest = &bytes[i + 1..];
-            if rest.starts_with(b"extra")
+    while let Some((&byte, rest)) = bytes.get(i..).and_then(<[u8]>::split_first) {
+        if matches!(byte, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')
+            && (rest.starts_with(b"extra")
                 || rest.starts_with(b"special")
-                || rest.starts_with(b"omake")
-            {
-                let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
-                buf.push_str(&s[last_copied..i]);
-                i += 1;
-                last_copied = i;
-                continue;
-            }
+                || rest.starts_with(b"omake"))
+        {
+            let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+            buf.push_str(&s[last_copied..i]);
+            i += 1;
+            last_copied = i;
+            continue;
         }
         i += 1;
     }

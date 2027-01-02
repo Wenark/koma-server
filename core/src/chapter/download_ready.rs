@@ -17,7 +17,8 @@ static CHAPTER_LOCKS: LazyLock<[AsyncMutex<()>; CHAPTER_LOCK_STRIPES]> =
 
 fn chapter_lock(chapter_id: i32) -> &'static AsyncMutex<()> {
     let stripe = usize::from(u8::try_from(chapter_id.unsigned_abs() & 63).unwrap_or(0));
-    &CHAPTER_LOCKS[stripe]
+    let [first, ..] = &*CHAPTER_LOCKS;
+    CHAPTER_LOCKS.get(stripe).unwrap_or(first)
 }
 
 pub(crate) async fn clamp_last_page_reads(
@@ -123,8 +124,8 @@ pub async fn refresh_chapter_page_list(
 
     let s_chapter = chapter.to_s_chapter();
     let pages = source.page_list(&s_chapter).await?;
-    let page_count =
-        i32::try_from(pages.len()).map_err(|_| Error::Invalid("page count overflow".to_owned()))?;
+    let page_count = i32::try_from(pages.len())
+        .map_err(|error| Error::Invalid(format!("page count overflow: {error}")))?;
 
     in_scope(conn, async |conn| {
         conn.execute(
@@ -142,7 +143,7 @@ pub async fn refresh_chapter_page_list(
 
         for (index, page) in pages.iter().enumerate() {
             let page_index = i32::try_from(index)
-                .map_err(|_| Error::Invalid("page index overflow".to_owned()))?;
+                .map_err(|error| Error::Invalid(format!("page index overflow: {error}")))?;
             conn.execute(
                 "INSERT INTO page (\"index\", url, image_url, chapter, music_key) VALUES (?, ?, ?, ?, ?)",
                 (

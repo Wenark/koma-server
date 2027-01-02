@@ -195,17 +195,17 @@ impl WebInterface {
             .map_or(WebUiFlavor::DEFAULT, WebUiFlavor::from_name)
     }
 
-    async fn update_served(&self, flavor: WebUiFlavor) {
-        let payload = {
-            let mut prefs = lock(&self.state.prefs);
-            prefs.served_flavor = Some(flavor.ui_name().to_owned());
-            prefs.version_update_timestamp = Some(now_millis());
-            serde_json::to_string(&*prefs).ok()
+    async fn update_served(&self, flavor: WebUiFlavor) -> Result<(), Error> {
+        let prefs = Prefs {
+            served_flavor: Some(flavor.ui_name().to_owned()),
+            version_update_timestamp: Some(now_millis()),
         };
-        if let (Some(path), Some(text)) = (&self.state.paths.prefs_file, payload) {
-            let _ = tokio::fs::write(path, text).await;
+        if let Some(path) = &self.state.paths.prefs_file {
+            crate::util::fs::write_atomic_async(path.clone(), serde_json::to_vec(&prefs)?).await?;
         }
+        *lock(&self.state.prefs) = prefs;
         crate::server::unmatched::clear_asset_cache();
+        Ok(())
     }
 
     fn local_version(&self) -> String {
@@ -230,6 +230,7 @@ impl WebInterface {
             let mut pending = lock(&self.state.pending);
             *pending = None;
             self.state.status.send_replace(status);
+            drop(pending);
             return;
         }
         let schedule = {
@@ -335,7 +336,7 @@ impl WebInterface {
             let zip_path = zip_path.clone();
             let stage_path = stage_path.clone();
             async move {
-                let _ = tokio::fs::remove_dir_all(&stage_path).await;
+                crate::util::fs::report_cleanup(tokio::fs::remove_dir_all(&stage_path).await);
                 client
                     .download_and_extract(flavor, version, &zip_path, &stage_path, &progress)
                     .await
@@ -347,7 +348,7 @@ impl WebInterface {
             .await
             .map_err(|error| Error::Io(std::io::Error::other(error)))??;
         staging.disarm();
-        self.update_served(flavor).await;
+        self.update_served(flavor).await?;
         self.emit(version, UpdateState::Finished, 100, true);
         Ok(())
     }
@@ -373,24 +374,30 @@ impl WebInterface {
             return Ok(());
         }
         if !flavor.is_default() {
-            self.state
-                .config
-                .set(
+            let config = Arc::clone(&self.state.config);
+            tokio::task::spawn_blocking(move || {
+                config.set(
                     "webUIFlavor",
                     &json!(flavor_config_name(WebUiFlavor::DEFAULT)),
                 )
-                .map_err(|error| Error::Config(error.to_string()))?;
+            })
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(Error::Config)?;
             if self.try_download(flavor, local_valid).await {
                 return Ok(());
             }
         }
-        self.setup_bundled().await.map_err(|_| Error::UnableToSetup)
+        self.setup_bundled().await.map_err(|error| {
+            eprintln!("Bundled WebUI setup failed: {error}");
+            Error::UnableToSetup
+        })
     }
 
     async fn setup_bundled(&self) -> Result<(), Error> {
         match self.extract_bundled().await {
             Ok(()) => {
-                self.update_served(WebUiFlavor::DEFAULT).await;
+                self.update_served(WebUiFlavor::DEFAULT).await?;
                 return Ok(());
             }
             Err(Error::BundledWebUiMissing) => {}
@@ -496,17 +503,19 @@ impl WebInterface {
         let to_validate = if changed { served } else { flavor };
         if !self.is_local_valid(to_validate).await? {
             if self.do_initial_setup(to_validate, true).await.is_ok() {
-                let _ = self.serve_async().await;
+                self.serve_async().await?;
             }
             return Ok(());
         }
-        if auto_update_setting(&self.state.config) {
-            let _ = self.check_for_update(flavor).await;
+        if auto_update_setting(&self.state.config)
+            && let Err(error) = self.check_for_update(flavor).await
+        {
+            eprintln!("manager: check for update failed: {error}");
         }
         let local = extract_version(&self.local_version_async().await)?;
         let bundled = extract_version(BUNDLED_WEBUI_TAG)?;
         if flavor.is_default() && local < bundled && self.setup_bundled().await.is_ok() {
-            let _ = self.serve_async().await;
+            self.serve_async().await?;
         }
         Ok(())
     }
@@ -544,17 +553,19 @@ impl WebInterface {
         let to_validate = if changed { served } else { flavor };
         if !self.is_local_valid(to_validate).await? {
             if self.do_initial_setup(to_validate, true).await.is_ok() {
-                let _ = self.serve_async().await;
+                self.serve_async().await?;
             }
             return Ok(());
         }
-        if auto_update_setting(&self.state.config) {
-            let _ = self.check_for_update(flavor).await;
+        if auto_update_setting(&self.state.config)
+            && let Err(error) = self.check_for_update(flavor).await
+        {
+            eprintln!("manager: check for update failed: {error}");
         }
         let local = extract_version(&self.local_version_async().await)?;
         let bundled = extract_version(BUNDLED_WEBUI_TAG)?;
         if flavor.is_default() && local < bundled && self.setup_bundled().await.is_ok() {
-            let _ = self.serve_async().await;
+            self.serve_async().await?;
         }
         Ok(())
     }
@@ -634,8 +645,10 @@ impl WebUiControl for WebInterface {
             tokio::select! {
                 () = token.cancelled() => {}
                 result = manager.download_version(flavor, &version) => {
-                    if result.is_ok() {
-                        let _ = manager.serve_async().await;
+                    if result.is_ok()
+                        && let Err(error) = manager.serve_async().await
+                    {
+                        eprintln!("WebUI startup failed: {error}");
                     }
                 }
             }

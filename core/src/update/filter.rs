@@ -103,11 +103,8 @@ pub fn compute_schedule_timing(
         return None;
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "interval_hours is validated finite and positive; matches Kotlin Duration.inWholeMilliseconds"
-    )]
-    let interval_ms = (interval_hours * 3_600_000.0) as i64;
+    let interval_ms =
+        num_traits::ToPrimitive::to_i64(&(interval_hours * 3_600_000.0)).unwrap_or(i64::MAX);
     if interval_ms <= 0 {
         return None;
     }

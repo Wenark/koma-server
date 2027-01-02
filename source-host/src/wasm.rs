@@ -18,8 +18,8 @@ use wasmtime::{
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 const MAX_CONCURRENT_INSTANCES: usize = 8;
-const ACTIVE_INSTANCES: u32 = 24;
-const IDLE_INSTANCES: u32 = 8;
+const ACTIVE_INSTANCES: u16 = 24;
+const IDLE_INSTANCES: u16 = 8;
 const MAX_MEMORY: usize = 128 * 1024 * 1024;
 const EPOCH_TICK: Duration = Duration::from_millis(100);
 const CALL_EPOCHS: u64 = 1_200;
@@ -42,7 +42,7 @@ wasmtime::component::bindgen!({
 
 use suwayomi::extension::http as wit_http;
 
-pub struct State {
+pub(crate) struct State {
     wasi: WasiCtx,
     pub(super) table: ResourceTable,
     pub(super) sessions: Vec<u32>,
@@ -175,6 +175,7 @@ impl WasmExtension {
                 .pool
                 .retain(|idle| idle.since.elapsed() < instance_ttl);
         }
+        drop(runtime);
     }
 
     pub(super) fn unload(&self) {
@@ -231,10 +232,10 @@ impl WasmExtension {
         let cached = {
             let mut runtime = self.runtime();
             runtime.last_used = Instant::now();
-            runtime
-                .pool
-                .pop()
-                .map(|idle| (runtime.preferences.generation, idle.instance))
+            let generation = runtime.preferences.generation;
+            let idle = runtime.pool.pop();
+            drop(runtime);
+            idle.map(|idle| (generation, idle.instance))
         };
         let (generation, mut instance) = match cached {
             Some(cached) => cached,
@@ -261,6 +262,7 @@ impl WasmExtension {
                 _permit: permit,
             });
         }
+        drop(runtime);
     }
 }
 
@@ -283,8 +285,8 @@ async fn replay_preference(
                 .map_err(|error| decode_error(&error))?;
         }
         ExtensionBindings::V2(bindings) => {
-            let position =
-                u32::try_from(position).map_err(|_| other("preference index overflow"))?;
+            let position = u32::try_from(position)
+                .map_err(|error| other(format!("preference index overflow: {error}")))?;
             let wit_value = wasm_v2::to_wit_pref_value(&value);
             bindings
                 .suwayomi_extension_source_v2()
@@ -294,8 +296,8 @@ async fn replay_preference(
                 .map_err(wasm_v2::from_wit_error)?;
         }
         ExtensionBindings::V3(bindings) => {
-            let position =
-                u32::try_from(position).map_err(|_| other("preference index overflow"))?;
+            let position = u32::try_from(position)
+                .map_err(|error| other(format!("preference index overflow: {error}")))?;
             let wit_value = wasm_v3::to_wit_pref_value(&value);
             bindings
                 .suwayomi_extension_source_v3()
@@ -431,7 +433,7 @@ fn disk_cache(root: &Path) -> Result<Cache, SourceError> {
     Cache::new(config).map_err(other)
 }
 
-pub struct WasmHost {
+pub(crate) struct WasmHost {
     engine: Engine,
     linker: Linker<State>,
     http: Arc<dyn Http>,
@@ -446,17 +448,17 @@ pub struct WasmHost {
 }
 
 impl WasmHost {
-    pub fn new(http: Arc<dyn Http>) -> Result<Self, SourceError> {
+    pub(crate) fn new(http: Arc<dyn Http>) -> Result<Self, SourceError> {
         Self::with_webview(http, Arc::new(UnsupportedWebView {}), None)
     }
 
-    pub fn with_webview(
+    pub(crate) fn with_webview(
         http: Arc<dyn Http>,
         webview: Arc<dyn WebView>,
         cache_root: Option<PathBuf>,
     ) -> Result<Self, SourceError> {
         let mut pool = PoolingAllocationConfig::default();
-        let total = ACTIVE_INSTANCES + IDLE_INSTANCES;
+        let total = u32::from(ACTIVE_INSTANCES + IDLE_INSTANCES);
         pool.total_component_instances(total)
             .max_core_instances_per_component(8)
             .total_core_instances(total * 8)
@@ -482,7 +484,9 @@ impl WasmHost {
         config.cache(cache.clone());
         config
             .epoch_interruption(true)
-            .memory_reservation(MAX_MEMORY as u64)
+            .memory_reservation(
+                u64::try_from(MAX_MEMORY).map_err(|e| SourceError::Other(e.to_string()))?,
+            )
             .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
         let engine = Engine::new(&config).map_err(other)?;
         let mut linker = Linker::new(&engine);
@@ -520,8 +524,8 @@ impl WasmHost {
                     .map_or(1, usize::from)
                     .min(2),
             )),
-            active: Arc::new(Semaphore::new(ACTIVE_INSTANCES as usize)),
-            idle: Arc::new(Semaphore::new(IDLE_INSTANCES as usize)),
+            active: Arc::new(Semaphore::new(usize::from(ACTIVE_INSTANCES))),
+            idle: Arc::new(Semaphore::new(usize::from(IDLE_INSTANCES))),
         })
     }
 
@@ -568,9 +572,9 @@ impl WasmHost {
             let mut components = self
                 .components
                 .lock()
-                .map_err(|_| other("component cache poisoned"))?;
+                .map_err(|error| other(format!("component cache poisoned: {error}")))?;
             let slot = components.entry(digest).or_default();
-            slot.upgrade().unwrap_or_else(|| {
+            let entry = slot.upgrade().unwrap_or_else(|| {
                 let entry = Arc::new(ComponentEntry {
                     host: Arc::downgrade(self),
                     digest,
@@ -578,7 +582,9 @@ impl WasmHost {
                 });
                 *slot = Arc::downgrade(&entry);
                 entry
-            })
+            });
+            drop(components);
+            entry
         };
         entry
             .result
@@ -626,6 +632,7 @@ impl WasmHost {
                 info: info.clone(),
             })
             .collect();
+        drop(extension);
         Ok((manifest, sources))
     }
 }
@@ -1135,8 +1142,10 @@ impl WasmSource {
         };
         drop(active);
         drop(permit);
-        if let Some(progress) = progress {
-            let _ = progress.send(100).await;
+        if let Some(progress) = progress
+            && progress.send(100).await.is_err()
+        {
+            return Ok(image);
         }
         Ok(image)
     }
@@ -1273,8 +1282,8 @@ impl WasmSource {
                 serde_json::from_str(&text).map_err(other)?
             }
             ExtensionBindings::V2(bindings) => {
-                let pos =
-                    u32::try_from(position).map_err(|_| other("preference index overflow"))?;
+                let pos = u32::try_from(position)
+                    .map_err(|error| other(format!("preference index overflow: {error}")))?;
                 let wit_value = wasm_v2::to_wit_pref_value(&value);
                 let raw = bindings
                     .suwayomi_extension_source_v2()
@@ -1290,8 +1299,8 @@ impl WasmSource {
                     .collect()
             }
             ExtensionBindings::V3(bindings) => {
-                let pos =
-                    u32::try_from(position).map_err(|_| other("preference index overflow"))?;
+                let pos = u32::try_from(position)
+                    .map_err(|error| other(format!("preference index overflow: {error}")))?;
                 let wit_value = wasm_v3::to_wit_pref_value(&value);
                 let raw = bindings
                     .suwayomi_extension_source_v3()

@@ -68,20 +68,20 @@ pub async fn backup(
 
 fn compute_ranks(backup_categories: &[BackupCategory]) -> Vec<i32> {
     let mut ranks = vec![0i32; backup_categories.len()];
-    let mut non_default: Vec<(usize, i32)> = backup_categories
-        .iter()
-        .enumerate()
+    let mut non_default: Vec<_> = ranks
+        .iter_mut()
+        .zip(backup_categories)
         .filter(|(_, cat)| {
             !cat.name
                 .as_deref()
                 .unwrap_or("")
                 .eq_ignore_ascii_case(DEFAULT_CATEGORY_NAME)
         })
-        .map(|(index, cat)| (index, cat.order.unwrap_or(0)))
+        .map(|(slot, cat)| (slot, cat.order.unwrap_or(0)))
         .collect();
     non_default.sort_by_key(|&(_, order)| order);
-    for (rank, (index, _)) in non_default.into_iter().enumerate() {
-        ranks[index] = i32::try_from(rank + 1).unwrap_or(i32::MAX);
+    for (rank, (slot, _)) in non_default.into_iter().enumerate() {
+        *slot = i32::try_from(rank + 1).unwrap_or(i32::MAX);
     }
     ranks
 }
@@ -179,7 +179,7 @@ pub async fn restore(
     let ranks = compute_ranks(backup_categories);
 
     let mut category_ids = Vec::with_capacity(backup_categories.len());
-    for (index, backup_cat) in backup_categories.iter().enumerate() {
+    for (rank, backup_cat) in ranks.into_iter().zip(backup_categories) {
         let uid = backup_cat.uid.unwrap_or(0);
         let name = backup_cat.name.as_deref().unwrap_or("");
         let db_cat = if uid != 0 {
@@ -193,7 +193,7 @@ pub async fn restore(
             conn,
             user_id,
             backup_cat,
-            ranks[index],
+            rank,
             &mut next_order,
             db_cat,
             sync_mode,
@@ -229,8 +229,8 @@ pub async fn restore(
     }
 
     let mut mapping = HashMap::with_capacity(backup_categories.len());
-    for (index, backup_cat) in backup_categories.iter().enumerate() {
-        mapping.insert(backup_cat.order.unwrap_or(0), category_ids[index]);
+    for (id, backup_cat) in category_ids.into_iter().zip(backup_categories) {
+        mapping.insert(backup_cat.order.unwrap_or(0), id);
     }
     Ok(mapping)
 }

@@ -168,7 +168,11 @@ pub fn parse_release(channel: &str, body: &str) -> Result<CheckForServerUpdatesP
     let json: serde_json::Value = serde_json::from_str(body)?;
     let release = match &json {
         serde_json::Value::Array(items) => items.first().unwrap_or(&serde_json::Value::Null),
-        other => other,
+        other @ (serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_)
+        | serde_json::Value::Object(_)) => other,
     };
     let field = |name: &str| {
         release

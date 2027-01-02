@@ -153,7 +153,11 @@ fn parse_strings(xml: &str) -> Result<HashMap<String, String>, I18nError> {
                 }
             }
             Event::Eof => break,
-            _ => {}
+            Event::CData(_)
+            | Event::Comment(_)
+            | Event::Decl(_)
+            | Event::PI(_)
+            | Event::DocType(_) => {}
         }
     }
     Ok(entries)
@@ -181,10 +185,10 @@ fn write_format_arg(
     match (conversion, argument) {
         ('s', FormatArg::Str(value)) => out.push_str(value),
         ('s' | 'd', FormatArg::Int(value)) => {
-            let _ = write!(out, "{value}");
+            assert!(write!(out, "{value}").is_ok());
         }
         ('s' | 'd', FormatArg::Long(value)) => {
-            let _ = write!(out, "{value}");
+            assert!(write!(out, "{value}").is_ok());
         }
         (_, argument) => {
             return Err(I18nError::Format(format!(
@@ -206,14 +210,14 @@ fn format_message(template: &str, arguments: &[FormatArg<'_>]) -> Result<String,
     let mut index = 0;
     let mut next_argument = 0;
     while index < bytes.len() {
-        let Some(rel_pct) = bytes[index..].iter().position(|&b| b == b'%') else {
+        let Some(rel_pct) = bytes.iter().skip(index).position(|&b| b == b'%') else {
             out.push_str(&template[index..]);
             break;
         };
         out.push_str(&template[index..index + rel_pct]);
         index += rel_pct + 1;
         let start = index;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
+        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
             index += 1;
         }
         let explicit_position = if index > start && bytes.get(index) == Some(&b'$') {
@@ -222,7 +226,9 @@ fn format_message(template: &str, arguments: &[FormatArg<'_>]) -> Result<String,
             Some(
                 digits
                     .parse::<usize>()
-                    .map_err(|_| I18nError::Format(format!("bad argument index {digits}")))?
+                    .map_err(|error| {
+                        I18nError::Format(format!("bad argument index {digits}: {error}"))
+                    })?
                     .checked_sub(1)
                     .ok_or_else(|| I18nError::Format(String::from("argument index 0")))?,
             )
@@ -232,8 +238,8 @@ fn format_message(template: &str, arguments: &[FormatArg<'_>]) -> Result<String,
         };
         while index < bytes.len()
             && matches!(
-                bytes[index],
-                b'-' | b'+' | b' ' | b'0'..=b'9' | b',' | b'(' | b'#' | b'.'
+                bytes.get(index),
+                Some(b'-' | b'+' | b' ' | b'0'..=b'9' | b',' | b'(' | b'#' | b'.')
             )
         {
             index += 1;
@@ -382,13 +388,15 @@ mod tests {
         let data = include_str!("../../tests/fixtures/opds/strings.tsv");
         let localization = localization();
         for row in rows(data) {
-            let locale = Locale::for_language_tag(&row[0]);
+            let locale = Locale::for_language_tag(row.first().unwrap());
             assert_eq!(
-                localization.localized(&row[1], &locale).unwrap(),
-                unhex(&row[2]).replace("Suwayomi", "Koma"),
+                localization
+                    .localized(row.get(1).unwrap(), &locale)
+                    .unwrap(),
+                unhex(row.get(2).unwrap()).replace("Suwayomi", "Koma"),
                 "locale {} key {}",
-                row[0],
-                row[1]
+                *row.first().unwrap(),
+                *row.get(1).unwrap()
             );
         }
     }
@@ -398,35 +406,35 @@ mod tests {
         let data = include_str!("../../tests/fixtures/opds/format.tsv");
         let localization = localization();
         for row in rows(data) {
-            let locale = Locale::for_language_tag(&row[0]);
+            let locale = Locale::for_language_tag(row.first().unwrap());
             let mut strings: Vec<String> = Vec::new();
             let mut numbers: Vec<i64> = Vec::new();
             let mut arguments: Vec<FormatArg<'_>> = Vec::new();
-            for part in row[2].split('|') {
+            for part in row.get(2).unwrap().split('|') {
                 match part.strip_prefix("i:") {
                     Some(value) => numbers.push(value.parse().unwrap()),
                     None => strings.push(unhex(part.strip_prefix("s:").unwrap())),
                 }
             }
             let (mut string_index, mut number_index) = (0, 0);
-            for part in row[2].split('|') {
+            for part in row.get(2).unwrap().split('|') {
                 if part.starts_with("i:") {
-                    let value = numbers[number_index];
+                    let value = *numbers.get(number_index).unwrap();
                     arguments.push(FormatArg::Long(value));
                     number_index += 1;
                 } else {
-                    arguments.push(FormatArg::Str(&strings[string_index]));
+                    arguments.push(FormatArg::Str(strings.get(string_index).unwrap()));
                     string_index += 1;
                 }
             }
             assert_eq!(
                 localization
-                    .localized_args(&row[1], &locale, &arguments)
+                    .localized_args(row.get(1).unwrap(), &locale, &arguments)
                     .unwrap(),
-                unhex(&row[3]),
+                unhex(row.get(3).unwrap()),
                 "locale {} key {}",
-                row[0],
-                row[1]
+                *row.first().unwrap(),
+                *row.get(1).unwrap()
             );
         }
     }
@@ -436,20 +444,20 @@ mod tests {
         let data = include_str!("../../tests/fixtures/opds/resource-direct.tsv");
         let localization = localization();
         for row in rows(data) {
-            let locale = Locale::for_language_tag(&unhex(&row[0]));
+            let locale = Locale::for_language_tag(&unhex(row.first().unwrap()));
             assert_eq!(
                 localization.localized("opds_feeds_root", &locale).unwrap(),
-                unhex(&row[1]).replace("Suwayomi", "Koma"),
+                unhex(row.get(1).unwrap()).replace("Suwayomi", "Koma"),
                 "locale {}",
-                unhex(&row[0])
+                unhex(row.first().unwrap())
             );
             assert_eq!(
                 localization
                     .localized_args("opds_error_manga_not_found", &locale, &[FormatArg::Int(7)])
                     .unwrap(),
-                unhex(&row[2]),
+                unhex(row.get(2).unwrap()),
                 "locale {}",
-                unhex(&row[0])
+                unhex(row.first().unwrap())
             );
         }
     }
@@ -460,17 +468,17 @@ mod tests {
         let localization = localization();
         let default = Locale::for_language_tag("en");
         for row in rows(data) {
-            let lang = if row[0] == "-" {
+            let lang = if *row.first().unwrap() == "-" {
                 None
             } else {
-                Some(unhex(&row[0]))
+                Some(unhex(row.first().unwrap()))
             };
-            let header = if row[1] == "-" {
+            let header = if *row.get(1).unwrap() == "-" {
                 None
             } else {
-                Some(unhex(&row[1]))
+                Some(unhex(row.get(1).unwrap()))
             };
-            let expected = unhex(&row[2]);
+            let expected = unhex(row.get(2).unwrap());
             let result = localization.ctx_to_locale_with_default(
                 lang.as_deref(),
                 header.as_deref(),
@@ -496,8 +504,8 @@ mod tests {
         let data = include_str!("../../tests/fixtures/opds/ranges.tsv");
         let localization = localization();
         for row in rows(data) {
-            let header = unhex(&row[0]);
-            let expected = unhex(&row[2]);
+            let header = unhex(row.first().unwrap());
+            let expected = unhex(row.get(2).unwrap());
             let result = crate::opds::locale::lookup(localization.supported(), &header);
             if expected.starts_with("ERR:") {
                 assert!(result.is_err(), "header {header:?}");

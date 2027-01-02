@@ -20,7 +20,10 @@ pub(crate) struct Primary;
 
 pub(crate) enum Launch {
     Primary(Primary),
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_os = "windows"),
+        expect(dead_code, reason = "only produced by the Windows mutex check")
+    )]
     Secondary,
 }
 
@@ -73,7 +76,9 @@ fn mutex_name(canonical: &Path) -> String {
     let digest = Sha256::digest(bytes);
     let mut hash = String::with_capacity(32);
     for byte in digest.iter().take(16) {
-        let _ = write!(hash, "{byte:02x}");
+        if write!(hash, "{byte:02x}").is_err() {
+            break;
+        }
     }
     format!("Local\\koma-server-{hash}")
 }
@@ -128,7 +133,14 @@ impl ActivePort {
         if let Err(error) =
             fs::write(&temp, port.to_string()).and_then(|()| fs::rename(&temp, &target))
         {
-            let _ = fs::remove_file(&temp);
+            if let Err(cleanup_error) = fs::remove_file(&temp) {
+                crate::log_warning(
+                    root,
+                    &format!(
+                        "Warning: failed to remove temporary active port file: {cleanup_error}"
+                    ),
+                );
+            }
             crate::log_warning(
                 root,
                 &format!("Warning: failed to write active port file: {error}"),
@@ -198,7 +210,7 @@ mod tests {
         assert_eq!(read_active_port(&root), Some(4603));
         fs::write(root.join(ACTIVE_PORT_FILE), "invalid").expect("bad active port");
         assert_eq!(read_active_port(&root), None);
-        let _ = fs::remove_dir_all(root);
+        fs::remove_dir_all(root).expect("cleanup scratch root");
     }
 
     #[test]
@@ -208,7 +220,7 @@ mod tests {
         let mut overrides = Overrides::new();
         overrides.insert(format!("{}port", suwayomi_config::PREFIX), "bad".to_owned());
         assert_eq!(configured_port(&root, &overrides), Some(4601));
-        let _ = fs::remove_dir_all(root);
+        fs::remove_dir_all(root).expect("cleanup scratch root");
     }
 
     #[test]
@@ -221,7 +233,7 @@ mod tests {
         );
         drop(guard);
         assert!(!root.join(ACTIVE_PORT_FILE).exists());
-        let _ = fs::remove_dir_all(root);
+        fs::remove_dir_all(root).expect("cleanup scratch root");
     }
 
     #[cfg(target_os = "windows")]
@@ -250,7 +262,7 @@ mod tests {
         );
         drop(reacquired);
         drop(independent);
-        let _ = fs::remove_dir_all(root);
-        let _ = fs::remove_dir_all(other);
+        fs::remove_dir_all(root).expect("cleanup scratch root");
+        fs::remove_dir_all(other).expect("cleanup scratch root");
     }
 }

@@ -188,7 +188,7 @@ line2</Summary>
 
 val results = mutableListOf<String>()
 val out = StringBuilder()
-out.append("pub struct ComicInfoCase {\n")
+out.append("pub(crate) struct ComicInfoCase {\n")
 out.append("    pub file: &'static str,\n")
 out.append("    pub is_error: bool,\n")
 for (field in listOf(
@@ -208,7 +208,7 @@ out.append("    pub manga_description: Option<&'static str>,\n")
 out.append("    pub manga_genre: Option<&'static str>,\n")
 out.append("    pub manga_status: i32,\n")
 out.append("}\n\n")
-out.append("pub const COMIC_INFO_CASES: &[ComicInfoCase] = &[\n")
+out.append("pub(crate) const COMIC_INFO_CASES: &[ComicInfoCase] = &[\n")
 
 for ((name, text) in fixtures) {
     File(comicDir, name).writeText(text, Charsets.UTF_8)
@@ -271,7 +271,7 @@ for ((name, text) in fixtures) {
 }
 out.append("];\n\n")
 
-out.append("pub const STATUS_FROM_COMIC_INFO: &[(&str, i32)] = &[\n")
+out.append("pub(crate) const STATUS_FROM_COMIC_INFO: &[(&str, i32)] = &[\n")
 for (value in listOf(
     "Ongoing",
     "Completed",
@@ -288,7 +288,7 @@ for (value in listOf(
 }
 out.append("];\n\n")
 
-out.append("pub const STATUS_FROM_SMANGA: &[(i64, &str)] = &[\n")
+out.append("pub(crate) const STATUS_FROM_SMANGA: &[(i64, &str)] = &[\n")
 for (value in listOf(-1L, 0L, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 2147483648L, 4294967297L)) {
     out.append("    (${rustLong(value)}, ${rustString(ComicInfoPublishingStatus.toComicInfoValue(value))}),\n")
 }

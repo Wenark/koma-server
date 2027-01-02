@@ -48,3 +48,11 @@ fn persist_atomic(mut temp: tempfile::NamedTempFile, target: &Path) -> io::Resul
         }
     }
 }
+
+pub(crate) fn report_cleanup(result: io::Result<()>) {
+    if let Err(error) = result
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("file cleanup failed: {error}");
+    }
+}

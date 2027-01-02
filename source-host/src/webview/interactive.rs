@@ -95,26 +95,27 @@ impl CdpWebView {
     ) -> Result<(InteractiveSession, InteractiveEvents)> {
         let (control, rx) = mpsc::channel(256);
         let frames = Arc::new(Frames::default());
-        let session = self
-            .create(
+        let session = InteractiveSession(
+            self.create(
                 OpenOptions::default().viewport(width, height).timeout_ms(0),
                 Some(Output {
                     control,
                     frames: Arc::clone(&frames),
                 }),
             )
-            .await?;
+            .await?,
+        );
         let events = InteractiveEvents {
             control: rx,
             frames,
-            closed: session.tab.closed.clone(),
+            closed: session.0.tab.closed.clone(),
         };
-        Ok((InteractiveSession(session), events))
+        Ok((session, events))
     }
 }
 
 impl Tab {
-    pub async fn resize(&self, width: u32, height: u32) -> Result<()> {
+    pub(crate) async fn resize(&self, width: u32, height: u32) -> Result<()> {
         self.call(
             "Emulation.setDeviceMetricsOverride",
             json!({"width":width,"height":height,"deviceScaleFactor":1,"mobile":false}),
@@ -136,7 +137,7 @@ impl Tab {
         }
     }
 
-    pub async fn status(&self, message: String) {
+    pub(crate) async fn status(&self, message: String) {
         self.emit(InteractiveEvent::StatusChange { message }).await;
     }
 
@@ -146,31 +147,46 @@ impl Tab {
         Ok(())
     }
 
-    pub async fn interactive_event(&self, method: &str, p: &Value) {
+    pub(crate) async fn interactive_event(&self, method: &str, p: &Value) {
         match method {
             "Page.screencastFrame" => {
-                if let Some(id) = p["sessionId"].as_i64() {
-                    let jpeg = p["data"].as_str().and_then(|s| STANDARD.decode(s).ok());
+                if let Some(id) = p.get("sessionId").and_then(serde_json::Value::as_i64) {
+                    let jpeg = p
+                        .get("data")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|s| STANDARD.decode(s).ok());
                     if let (Some(output), Some(jpeg)) = (&self.interactive, jpeg) {
                         let old = output.frames.replace(Some(InteractiveEvent::Frame {
                             jpeg,
                             cdp_session_id: id,
                         }));
                         output.frames.ready.notify_one();
-                        if let Some(InteractiveEvent::Frame { cdp_session_id, .. }) = old {
-                            let _ = self.ack(cdp_session_id).await;
+                        if let Some(InteractiveEvent::Frame { cdp_session_id, .. }) = old
+                            && let Err(error) = self.ack(cdp_session_id).await
+                        {
+                            eprintln!("interactive: ack failed: {error}");
                         }
-                    } else {
-                        let _ = self.ack(id).await;
+                    } else if let Err(error) = self.ack(id).await {
+                        eprintln!("interactive: ack failed: {error}");
                     }
                 }
             }
-            "Page.frameStartedLoading" if p["frameId"] == self.target => {
+            "Page.frameStartedLoading"
+                if p.get("frameId").and_then(serde_json::Value::as_str)
+                    == Some(self.target.as_str()) =>
+            {
                 self.status("Loading".to_owned()).await;
             }
-            "Page.frameNavigated" if p["frame"]["id"] == self.target => {
+            "Page.frameNavigated"
+                if p.pointer("/frame/id").and_then(serde_json::Value::as_str)
+                    == Some(self.target.as_str()) =>
+            {
                 self.emit(InteractiveEvent::AddressChange {
-                    url: p["frame"]["url"].as_str().unwrap_or_default().to_owned(),
+                    url: p
+                        .pointer("/frame/url")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
                     title: String::new(),
                 })
                 .await;
@@ -189,9 +205,12 @@ impl Tab {
                     .await;
             }
             "Runtime.consoleAPICalled" => {
-                let frame = &p["stackTrace"]["callFrames"][0];
-                let message = p["args"]
-                    .as_array()
+                let frame = p
+                    .pointer("/stackTrace/callFrames/0")
+                    .unwrap_or(&serde_json::Value::Null);
+                let message = p
+                    .get("args")
+                    .and_then(serde_json::Value::as_array)
                     .into_iter()
                     .flatten()
                     .map(|arg| {
@@ -203,13 +222,21 @@ impl Tab {
                     .collect::<Vec<_>>()
                     .join(" ");
                 self.emit(InteractiveEvent::Console {
-                    severity: match p["type"].as_str() {
+                    severity: match p.get("type").and_then(serde_json::Value::as_str) {
                         Some("error" | "assert") => 4,
                         Some("warning") => 3,
                         _ => 2,
                     },
-                    source: frame["url"].as_str().unwrap_or_default().to_owned(),
-                    line: frame["lineNumber"].as_i64().unwrap_or_default() + 1,
+                    source: frame
+                        .get("url")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    line: frame
+                        .get("lineNumber")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or_default()
+                        + 1,
                     message,
                 })
                 .await;
@@ -302,7 +329,9 @@ impl InteractiveSession {
             "ArrowRight" => 39,
             "ArrowDown" => 40,
             "Delete" => 46,
-            _ if key.len() == 1 => u32::from(key.as_bytes()[0].to_ascii_uppercase()),
+            _ if key.len() == 1 => {
+                u32::from(key.as_bytes().first().map_or(0, u8::to_ascii_uppercase))
+            }
             _ => 0,
         };
         let text = if kind == "keyDown" && matches!(modifiers, 0 | 8) {

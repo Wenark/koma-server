@@ -17,10 +17,8 @@ const MAX_MD5_THREADS: usize = 4;
 
 pub fn extract_version(version: &str) -> Result<i32, Error> {
     let units: Vec<u16> = version.encode_utf16().collect();
-    if units.is_empty() {
-        return Err(Error::EmptyVersion);
-    }
-    let rest = String::from_utf16_lossy(&units[1..]);
+    let (_, tail) = units.split_first().ok_or(Error::EmptyVersion)?;
+    let rest = String::from_utf16_lossy(tail);
     numeric::parse_int(&rest)
 }
 
@@ -73,7 +71,11 @@ fn md5_file_streaming(path: &Path, buffer: &mut [u8; MD5_BUFFER_BYTES]) -> Resul
         if read == 0 {
             break;
         }
-        context.consume(&buffer[..read]);
+        context.consume(
+            buffer
+                .get(..read)
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData))?,
+        );
     }
     Ok(format!("{:x}", context.finalize()))
 }
@@ -190,8 +192,11 @@ impl StagingDir {
 
 impl Drop for StagingDir {
     fn drop(&mut self) {
-        if self.armed && !self.path.as_os_str().is_empty() {
-            let _ = remove_path_if_exists(&self.path);
+        if self.armed
+            && !self.path.as_os_str().is_empty()
+            && let Err(error) = remove_path_if_exists(&self.path)
+        {
+            eprintln!("web_interface: remove path if exists failed: {error}");
         }
     }
 }
@@ -228,19 +233,25 @@ pub(super) fn replace_directory(staging: &Path, target: &Path) -> Result<(), Err
     let moved = match std::fs::rename(staging, target) {
         Ok(()) => Ok(()),
         Err(_) => copy_recursively(staging, target).inspect(|()| {
-            let _ = remove_path_if_exists(staging);
+            if let Err(error) = remove_path_if_exists(staging) {
+                eprintln!("web_interface: remove path if exists failed: {error}");
+            }
         }),
     };
     match moved {
         Ok(()) => {
-            if let Some(backup_path) = backup {
-                let _ = remove_path_if_exists(&backup_path);
+            if let Some(backup_path) = backup
+                && let Err(error) = remove_path_if_exists(&backup_path)
+            {
+                eprintln!("web_interface: remove path if exists failed: {error}");
             }
             Ok(())
         }
         Err(error) => {
-            if let Some(backup_path) = backup {
-                let _ = std::fs::rename(&backup_path, target);
+            if let Some(backup_path) = backup
+                && let Err(error) = std::fs::rename(&backup_path, target)
+            {
+                eprintln!("web_interface: rename failed: {error}");
             }
             Err(error)
         }
@@ -347,7 +358,7 @@ fn primitive_content(value: &Value) -> Option<String> {
         Value::String(text) => Some(text.clone()),
         Value::Number(number) => Some(number.to_string()),
         Value::Bool(boolean) => Some(boolean.to_string()),
-        _ => None,
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
     }
 }
 

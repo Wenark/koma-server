@@ -130,7 +130,10 @@ impl Resolve for NetGuard {
         let guard = self.clone();
         Box::pin(async move {
             let found = guard.resolve_host(name.as_str()).await?;
-            Ok(Box::new(found.into_iter()) as Addrs)
+            Ok({
+                let addresses: Addrs = Box::new(found.into_iter());
+                addresses
+            })
         })
     }
 }

@@ -15,10 +15,10 @@ Open work and claims: `docs/MAP.md`. Decisions: ADRs in `docs/DECISIONS.md` are 
 - **Ponytail:** smallest complete diff, reuse existing modules, no speculative abstractions; end each turn with 1–2 lines on what was skipped and any risk.
 - **No comments.** No comments are permitted in Rust or Python source files (except `#!` shebangs).
 - **Do not loosen lints:** never weaken `Cargo.toml`, `clippy.toml`, `pyproject.toml`, or add `#[allow(...)]` to silence checks. New crates must set `[lints] workspace = true`.
-- **Lint configs (user-set, do not loosen):** `pyproject.toml` (ty: all rules error; ruff E,F,B,I,UP,ANN,RUF), clippy `unwrap_used`/`expect_used`/`panic`/`todo`/`unimplemented` = deny in every crate (`clippy.toml` allows them only in tests).
+- **Lint configs (user-set, do not loosen):** `pyproject.toml` (ty: all rules error; expanded Ruff lint set), clippy `unwrap_used`/`expect_used`/`panic`/`todo`/`unimplemented` = deny in every crate (`clippy.toml` allows them only in tests).
 - **Error handling:** do not silently drop `Result`s (`let _ = ...`, `.ok()`, `.unwrap_or_default()`) on stateful/persistence paths, and propagate typed errors (`?` / `Error::from`) instead of erasing to `String`.
 - **Async hygiene:** no blocking I/O (`std::fs`, sync config/prefs writes, `std::thread::sleep`) in `async fn`; use `tokio::fs` or `spawn_blocking`.
-- **Rust:** zero `unsafe`, zero production `.unwrap()` / `.expect()` / `panic!()`, zero pedantic warnings, functions < 100 lines. Use `cargo add` and `cargo remove` for dependencies.
+- **Rust:** zero `unsafe`, zero production `.unwrap()` / `.expect()` / `panic!()`, zero pedantic warnings, functions < 100 lines.
 - **Python.** Use Ruff and ty exclusively. No mypy or Pyright.
 - **Idioms:** write Rust, not Kotlin: the idiom lints in each `[lints.clippy]` hold under `-D warnings`; run `ast-grep scan core/src app/src source-api/src` from the repo root (rules in `rules/`, history in `docs/archive/AUDIT.md`). No `get_` on field-like accessors, no `*Manager`/`*Service`/`*Helper` type names, module `Error` enums instead of `Result<_, String>` except at the WIT boundary.
 - **Agent reports:** paste the raw last lines of `cargo clippy --all-targets -- -D warnings` and the `test result` lines verbatim; a summary saying "pass" is not accepted (agents twice reported clippy clean while `map_unwrap_or`/`assigning_clones` failed).

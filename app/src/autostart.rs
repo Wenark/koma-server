@@ -11,7 +11,9 @@ pub(crate) fn entry_name(canonical_root: &Path) -> String {
     let digest = Sha256::digest(canonical_root.to_string_lossy().as_bytes());
     let mut hash = String::with_capacity(16);
     for byte in digest.iter().take(8) {
-        let _ = write!(hash, "{byte:02x}");
+        if write!(hash, "{byte:02x}").is_err() {
+            break;
+        }
     }
     format!("Koma Server ({hash})")
 }

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -72,13 +71,18 @@ impl<S> SourceRegistry<S> {
         webview: Arc<dyn suwayomi_source_api::WebView>,
         cache_root: Option<PathBuf>,
     ) -> Result<(), SourceError> {
-        self.wasm_config
+        if self
+            .wasm_config
             .set(Some(WasmHostConfig {
                 http,
                 webview,
                 cache_root,
             }))
-            .map_err(|_| other("WASM host already configured"))
+            .is_err()
+        {
+            return Err(other("WASM host already configured"));
+        }
+        Ok(())
     }
 }
 
@@ -113,10 +117,7 @@ fn manifest_path(root: &Path, engine: &Sha256, descriptor: &str) -> PathBuf {
         .clone()
         .chain_update(descriptor.as_bytes())
         .finalize();
-    let mut name = String::with_capacity(69);
-    for byte in hash {
-        let _ = write!(name, "{byte:02x}");
-    }
+    let mut name = hex::encode(hash);
     name.push_str(".json");
     root.join("manifests").join(name)
 }
@@ -189,7 +190,7 @@ async fn load_engine(
             let prefix = host.cache_root.as_ref().map(|root| {
                 let hash = Sha256::new()
                     .chain_update(SCHEMA_VERSION.to_be_bytes())
-                    .chain_update((bytes.len() as u64).to_be_bytes())
+                    .chain_update(u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_be_bytes())
                     .chain_update(bytes);
                 (root, hash)
             });
@@ -427,6 +428,7 @@ mod tests {
         std::fs::write(dir.join("other.apk"), b"apk").unwrap();
         assert_eq!(load(&registry, &dir).await.unwrap(), Loaded::new());
         assert!(registry.is_empty());
+        drop(registry);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

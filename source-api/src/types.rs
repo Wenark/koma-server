@@ -38,6 +38,18 @@ pub enum TriState {
     Exclude,
 }
 
+impl TriState {
+    #[must_use]
+    pub const fn from_code(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Ignore),
+            1 => Some(Self::Include),
+            2 => Some(Self::Exclude),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ContentRating {

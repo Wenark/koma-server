@@ -824,7 +824,7 @@ impl CategoryMutationOps {
                     .await?;
 
                 let id = i32::try_from(rowid)
-                    .map_err(|_| crate::library::Error::Invalid("Category id out of range".to_owned()))?;
+                    .map_err(|error| crate::library::Error::Invalid(format!("Category id out of range: {error}")))?;
 
                 normalize_categories(conn, user_id).await?;
 

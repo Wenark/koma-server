@@ -149,13 +149,21 @@ impl DownloadActor {
                 updates,
                 initial: None,
             });
-            let _ = self.updates_tx.send(payload);
+            drop(self.updates_tx.send(payload));
         }
     }
 
     fn persist_queue(&self, done: SaveReply) {
         let ids: Vec<i32> = self.queue.iter().map(|item| item.chapter_id).collect();
-        let _ = self.persist_tx.send((ids, done));
+        if let Err(error) = self.persist_tx.send((ids, done)) {
+            let (_, reply) = error.0;
+            if reply
+                .send(Err(Error::Io("download queue persister closed".to_owned())))
+                .is_err()
+            {
+                eprintln!("download queue persister closed");
+            }
+        }
     }
 
     fn cancel_all_workers(&mut self) -> HashSet<u64> {
@@ -231,7 +239,7 @@ impl DownloadActor {
                 if let Some(id) = chapter_id {
                     self.handle_reorder(&[ChapterDownloadReorder { chapter_id: id, to }], reply);
                 } else {
-                    let _ = reply.send(Ok(()));
+                    drop(reply.send(Ok(())));
                 }
             }
             DownloadCmd::Start { reply } => {
@@ -239,7 +247,9 @@ impl DownloadActor {
                     self.restart_after_drain = true;
                 }
                 self.refresh_downloaders();
-                let _ = reply.send(());
+                if reply.send(()).is_err() {
+                    eprintln!("manager: reply receiver closed");
+                }
             }
             DownloadCmd::Stop { reply } => self.handle_stop(reply),
             DownloadCmd::Clear { reply } => self.handle_clear(reply),
@@ -331,7 +341,9 @@ impl DownloadActor {
         self.persist_queue(persist_tx);
         tokio::spawn(async move {
             let saved = persist_rx.await.unwrap_or(Err(Error::StopDownload));
-            let _ = reply.send(saved.map(|()| removed_ids));
+            if let Err(Err(error)) = reply.send(saved.map(|()| removed_ids)) {
+                eprintln!("download queue removal failed after cancellation: {error}");
+            }
         });
     }
 
@@ -343,9 +355,9 @@ impl DownloadActor {
         let mut moves = Vec::with_capacity(reorders.len());
         for &reorder in reorders {
             let Ok(target) = usize::try_from(reorder.to) else {
-                let _ = reply.send(Err(Error::Invalid(
+                drop(reply.send(Err(Error::Invalid(
                     "'to' must be over or equal to 0".to_owned(),
-                )));
+                ))));
                 return;
             };
             if !self
@@ -356,11 +368,11 @@ impl DownloadActor {
                 continue;
             }
             if target >= self.queue.len() {
-                let _ = reply.send(Err(Error::Invalid(format!(
+                drop(reply.send(Err(Error::Invalid(format!(
                     "'to' index {} out of bounds for queue length {}",
                     reorder.to,
                     self.queue.len()
-                ))));
+                )))));
                 return;
             }
             moves.push((reorder, target));
@@ -395,7 +407,9 @@ impl DownloadActor {
             self.reset_downloading_for_source(None);
             self.publish_status();
             self.emit_updates(Vec::new());
-            let _ = reply.send(());
+            if reply.send(()).is_err() {
+                eprintln!("manager: reply receiver closed");
+            }
         } else {
             self.pending_waiters.push(PendingWaiter {
                 worker_ids,
@@ -457,7 +471,9 @@ impl DownloadActor {
             }
             if worker_ids.is_empty() {
                 self.publish_status();
-                let _ = reply.send(());
+                if reply.send(()).is_err() {
+                    eprintln!("manager: reply receiver closed");
+                }
             } else {
                 self.pending_waiters.push(PendingWaiter {
                     worker_ids,
@@ -466,7 +482,9 @@ impl DownloadActor {
             }
         } else {
             self.refresh_downloaders();
-            let _ = reply.send(());
+            if reply.send(()).is_err() {
+                eprintln!("manager: reply receiver closed");
+            }
         }
     }
 
@@ -483,7 +501,7 @@ impl DownloadActor {
                                 || (item.state == DownloadState::Error && item.tries < MAX_RETRIES))
                     })
                     .cloned();
-                let _ = reply.send(next);
+                drop(reply.send(next));
             }
             WorkerMsg::StartItem {
                 source_id,
@@ -575,7 +593,7 @@ impl DownloadActor {
         }
         self.publish_status();
         self.emit_single_item(DownloadUpdateType::Progress, chapter_id);
-        let _ = reply.send(self.check_item_position(source_id, chapter_id));
+        drop(reply.send(self.check_item_position(source_id, chapter_id)));
     }
 
     fn handle_worker_step(
@@ -597,7 +615,7 @@ impl DownloadActor {
             self.publish_status();
         }
         self.emit_single_item(DownloadUpdateType::Progress, chapter_id);
-        let _ = reply.send(self.check_item_position(source_id, chapter_id));
+        drop(reply.send(self.check_item_position(source_id, chapter_id)));
     }
 
     fn handle_worker_finish(&mut self, chapter_id: i32, reply: SaveReply) {
@@ -670,12 +688,16 @@ impl DownloadActor {
                     self.reset_downloading_for_source(None);
                     self.publish_status();
                     self.emit_updates(Vec::new());
-                    let _ = reply.send(());
+                    if reply.send(()).is_err() {
+                        eprintln!("manager: reply receiver closed");
+                    }
                 }
                 WaiterAction::Clear(reply) => self.finish_clear(reply),
                 WaiterAction::ReduceMax(reply) => {
                     self.publish_status();
-                    let _ = reply.send(());
+                    if reply.send(()).is_err() {
+                        eprintln!("manager: reply receiver closed");
+                    }
                 }
             }
         }
@@ -740,7 +762,9 @@ fn spawn_persister(queue_file: PathBuf, scope: &TaskScope) -> mpsc::UnboundedSen
             let result = tokio::task::spawn_blocking(move || save_download_queue(&path, &ids))
                 .await
                 .unwrap_or_else(|error| Err(Error::Io(error.to_string())));
-            let _ = done.send(result);
+            if let Err(Err(error)) = done.send(result) {
+                eprintln!("download queue save failed after cancellation: {error}");
+            }
         }
     });
     tx
@@ -781,29 +805,31 @@ impl DownloadQueue {
         let download_as_cbz = Arc::new(AtomicBool::new(config.download_as_cbz));
         let persist_tx = spawn_persister(config.queue_file.clone(), scope);
 
-        let actor = DownloadActor {
-            queue: Vec::new(),
-            active_workers: HashMap::new(),
-            next_worker_id: 0,
-            pending_waiters: Vec::new(),
-            delayed_start: None,
-            restart_after_drain: false,
-            max_sources_in_parallel: config.max_sources_in_parallel,
-            status_tx: status_tx.clone(),
-            updates_tx: updates_tx.clone(),
-            persist_tx,
-            worker_env: WorkerEnv {
-                db: db.clone(),
-                sources,
-                layout: config.layout,
-                download_as_cbz: Arc::clone(&download_as_cbz),
-                worker_tx,
-            },
-            cmd_rx,
-            worker_rx,
-            shutdown: scope.token().clone(),
-        };
-        scope.spawn(actor.run());
+        scope.spawn(
+            DownloadActor {
+                queue: Vec::new(),
+                active_workers: HashMap::new(),
+                next_worker_id: 0,
+                pending_waiters: Vec::new(),
+                delayed_start: None,
+                restart_after_drain: false,
+                max_sources_in_parallel: config.max_sources_in_parallel,
+                status_tx: status_tx.clone(),
+                updates_tx: updates_tx.clone(),
+                persist_tx,
+                worker_env: WorkerEnv {
+                    db: db.clone(),
+                    sources,
+                    layout: config.layout,
+                    download_as_cbz: Arc::clone(&download_as_cbz),
+                    worker_tx,
+                },
+                cmd_rx,
+                worker_rx,
+                shutdown: scope.token().clone(),
+            }
+            .run(),
+        );
 
         Self {
             cmd_tx,
@@ -858,12 +884,20 @@ impl DownloadQueue {
 
     pub(crate) fn request_max_sources(&self, max: usize) -> oneshot::Receiver<()> {
         let (reply, rx) = oneshot::channel();
-        let _ = self.cmd_tx.send(DownloadCmd::SetMaxSources { max, reply });
+        if self
+            .cmd_tx
+            .send(DownloadCmd::SetMaxSources { max, reply })
+            .is_err()
+        {
+            eprintln!("manager: command channel closed");
+        }
         rx
     }
 
     pub async fn set_max_sources_in_parallel(&self, max: usize) {
-        let _ = self.request_max_sources(max).await;
+        if let Err(error) = self.request_max_sources(max).await {
+            eprintln!("manager: request max sources failed: {error}");
+        }
     }
 
     pub async fn get_old_status(&self, status: &DownloadStatus) -> Result<OldDownloadStatus> {
@@ -967,13 +1001,11 @@ impl DownloadQueue {
             rows_data.sort_by_key(|&(_, index, manga_id, _)| (manga_id, index));
         }
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(DownloadCmd::Enqueue {
-                rows: rows_data,
-                reply: tx,
-            })
-            .map_err(|_| Error::StopDownload)?;
-        rx.await.map_err(|_| Error::StopDownload)?
+        self.cmd_tx.send(DownloadCmd::Enqueue {
+            rows: rows_data,
+            reply: tx,
+        })?;
+        rx.await?
     }
 
     pub async fn dequeue_for_user(&self, user_id: i32, chapter_ids: &[i32]) -> Result<Vec<i32>> {
@@ -1003,26 +1035,22 @@ impl DownloadQueue {
             return Ok(Vec::new());
         }
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(DownloadCmd::Dequeue {
-                chapter_ids: chapter_ids.to_vec(),
-                reply: tx,
-            })
-            .map_err(|_| Error::StopDownload)?;
-        rx.await.map_err(|_| Error::StopDownload)?
+        self.cmd_tx.send(DownloadCmd::Dequeue {
+            chapter_ids: chapter_ids.to_vec(),
+            reply: tx,
+        })?;
+        rx.await?
     }
 
     pub async fn reorder_by_index(&self, chapter_index: i32, manga_id: i32, to: i32) -> Result<()> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(DownloadCmd::ReorderByIndex {
-                chapter_index,
-                manga_id,
-                to,
-                reply: tx,
-            })
-            .map_err(|_| Error::StopDownload)?;
-        rx.await.map_err(|_| Error::StopDownload)?
+        self.cmd_tx.send(DownloadCmd::ReorderByIndex {
+            chapter_index,
+            manga_id,
+            to,
+            reply: tx,
+        })?;
+        rx.await?
     }
 
     pub async fn reorder_by_id(&self, chapter_id: i32, to: i32) -> Result<()> {
@@ -1032,35 +1060,35 @@ impl DownloadQueue {
 
     pub async fn reorder(&self, reorders: &[ChapterDownloadReorder]) -> Result<()> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(DownloadCmd::Reorder {
-                reorders: reorders.to_vec(),
-                reply: tx,
-            })
-            .map_err(|_| Error::StopDownload)?;
-        rx.await.map_err(|_| Error::StopDownload)?
+        self.cmd_tx.send(DownloadCmd::Reorder {
+            reorders: reorders.to_vec(),
+            reply: tx,
+        })?;
+        rx.await?
     }
 
     pub async fn start(&self) {
         let (tx, rx) = oneshot::channel();
-        if self.cmd_tx.send(DownloadCmd::Start { reply: tx }).is_ok() {
-            let _ = rx.await;
+        if self.cmd_tx.send(DownloadCmd::Start { reply: tx }).is_ok()
+            && let Err(error) = rx.await
+        {
+            eprintln!("manager: rx failed: {error}");
         }
     }
 
     pub async fn stop(&self) {
         let (tx, rx) = oneshot::channel();
-        if self.cmd_tx.send(DownloadCmd::Stop { reply: tx }).is_ok() {
-            let _ = rx.await;
+        if self.cmd_tx.send(DownloadCmd::Stop { reply: tx }).is_ok()
+            && let Err(error) = rx.await
+        {
+            eprintln!("manager: rx failed: {error}");
         }
     }
 
     pub async fn clear(&self) -> Result<()> {
         let (tx, rx) = oneshot::channel();
-        self.cmd_tx
-            .send(DownloadCmd::Clear { reply: tx })
-            .map_err(|_| Error::StopDownload)?;
-        rx.await.map_err(|_| Error::StopDownload)?
+        self.cmd_tx.send(DownloadCmd::Clear { reply: tx })?;
+        rx.await?
     }
 }
 
@@ -1105,7 +1133,7 @@ async fn fetch_chapter_downloaded_flags(
         let mut rows = conn.query(&sql, turso::params_from_iter(params)).await?;
         while let Some(row) = rows.next().await? {
             let id = i32::try_from(row.get::<i64>(0)?)
-                .map_err(|_| Error::Invalid("chapter id overflow".to_owned()))?;
+                .map_err(|error| Error::Invalid(format!("chapter id overflow: {error}")))?;
             flags.insert(id, row.get::<i64>(1)? != 0);
         }
     }
@@ -1190,7 +1218,7 @@ async fn fetch_still_requested_batch(
         let mut rows = conn.query(&sql, turso::params_from_iter(params)).await?;
         while let Some(row) = rows.next().await? {
             let id = i32::try_from(row.get::<i64>(0)?)
-                .map_err(|_| Error::Invalid("chapter id overflow".to_owned()))?;
+                .map_err(|error| Error::Invalid(format!("chapter id overflow: {error}")))?;
             requested.insert(id);
         }
     }
@@ -1216,11 +1244,11 @@ async fn fetch_enqueue_rows_batch(
         let mut rows = conn.query(&sql, turso::params_from_iter(params)).await?;
         while let Some(row) = rows.next().await? {
             let id = i32::try_from(row.get::<i64>(0)?)
-                .map_err(|_| Error::Invalid("chapter id overflow".to_owned()))?;
+                .map_err(|error| Error::Invalid(format!("chapter id overflow: {error}")))?;
             let index = i32::try_from(row.get::<i64>(1)?)
-                .map_err(|_| Error::Invalid("chapter index overflow".to_owned()))?;
+                .map_err(|error| Error::Invalid(format!("chapter index overflow: {error}")))?;
             let manga_id = i32::try_from(row.get::<i64>(2)?)
-                .map_err(|_| Error::Invalid("manga id overflow".to_owned()))?;
+                .map_err(|error| Error::Invalid(format!("manga id overflow: {error}")))?;
             let source_id = row.get::<i64>(3)?;
             rows_data.push((id, index, manga_id, source_id));
         }
@@ -1246,7 +1274,7 @@ async fn fetch_manga_summaries_batch(
         let mut rows = conn.query(&sql, turso::params_from_iter(params)).await?;
         while let Some(row) = rows.next().await? {
             let id = i32::try_from(row.get::<i64>(0)?)
-                .map_err(|_| Error::Invalid("manga id overflow".to_owned()))?;
+                .map_err(|error| Error::Invalid(format!("manga id overflow: {error}")))?;
             mangas.insert(
                 id,
                 MangaSummary {
@@ -1259,8 +1287,9 @@ async fn fetch_manga_summaries_batch(
                     artist: row.get::<Option<String>>(6)?,
                     author: row.get::<Option<String>>(7)?,
                     description: row.get::<Option<String>>(8)?,
-                    status: i32::try_from(row.get::<i64>(9)?)
-                        .map_err(|_| Error::Invalid("manga status overflow".to_owned()))?,
+                    status: i32::try_from(row.get::<i64>(9)?).map_err(|error| {
+                        Error::Invalid(format!("manga status overflow: {error}"))
+                    })?,
                 },
             );
         }
@@ -1286,12 +1315,8 @@ async fn fetch_chapters_basic_batch(
         let mut rows = conn.query(&sql, turso::params_from_iter(params)).await?;
         while let Some(row) = rows.next().await? {
             let id = i32::try_from(row.get::<i64>(0)?)
-                .map_err(|_| Error::Invalid("chapter id overflow".to_owned()))?;
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "chapter_number is stored as REAL/f64 in SQLite and represents Kotlin Float"
-            )]
-            let chapter_number = row.get::<f64>(4)? as f32;
+                .map_err(|error| Error::Invalid(format!("chapter id overflow: {error}")))?;
+            let chapter_number = crate::util::to_f32(row.get::<f64>(4)?);
             chapters.insert(
                 id,
                 Chapter {
@@ -1302,18 +1327,19 @@ async fn fetch_chapters_basic_batch(
                     chapter_number,
                     scanlator: row.get::<Option<String>>(5)?.map(Arc::from),
                     manga_id: i32::try_from(row.get::<i64>(6)?)
-                        .map_err(|_| Error::Invalid("manga id overflow".to_owned()))?,
+                        .map_err(|error| Error::Invalid(format!("manga id overflow: {error}")))?,
                     read: false,
                     bookmarked: false,
                     last_page_read: 0,
                     last_read_at: 0,
-                    index: i32::try_from(row.get::<i64>(7)?)
-                        .map_err(|_| Error::Invalid("chapter index overflow".to_owned()))?,
+                    index: i32::try_from(row.get::<i64>(7)?).map_err(|error| {
+                        Error::Invalid(format!("chapter index overflow: {error}"))
+                    })?,
                     fetched_at: row.get::<i64>(8)?,
                     real_url: row.get::<Option<String>>(9)?.map(String::into_boxed_str),
                     downloaded: row.get::<i64>(10)? != 0,
                     page_count: i32::try_from(row.get::<i64>(11)?)
-                        .map_err(|_| Error::Invalid("page count overflow".to_owned()))?,
+                        .map_err(|error| Error::Invalid(format!("page count overflow: {error}")))?,
                     last_modified_at: 0,
                     version: 0,
                     memo: None,

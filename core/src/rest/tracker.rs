@@ -19,14 +19,14 @@ const LOGOS: [(i32, &[u8]); 7] = [
     (11, include_bytes!("../../assets/tracker/mangabaka.webp")),
 ];
 
-pub fn logo(tracker_id: i32) -> Option<&'static [u8]> {
+pub(crate) fn logo(tracker_id: i32) -> Option<&'static [u8]> {
     LOGOS
         .iter()
         .find(|(id, _)| *id == tracker_id)
         .map(|(_, bytes)| *bytes)
 }
 
-pub async fn thumbnail(
+pub(crate) async fn thumbnail(
     State(deps): State<Arc<RestDeps>>,
     headers: HeaderMap,
     Path(tracker_id): Path<String>,

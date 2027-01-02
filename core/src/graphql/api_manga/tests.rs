@@ -1,3 +1,4 @@
+use crate::graphql::JsonAssertions;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -257,7 +258,7 @@ fn fresh_root() -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
     root
 }
 
@@ -376,6 +377,7 @@ async fn manga_root_returns_manga_or_reports_missing() {
         json!({"manga": {"id": 1, "title": "Alpha", "sourceId": "100", "inLibrary": true}})
     );
     let missing = run(&f, admin(), "{ manga(id: 999) { id } }").await;
+    drop(f);
     assert_eq!(messages(&missing), vec!["Manga not found: 999".to_owned()]);
 }
 
@@ -403,8 +405,12 @@ async fn mangas_root_orders_paginates_and_builds_cursors() {
         "{ mangas(order: [{by: TITLE, byType: ASC}], after: \"2-Beta\", first: 5) { nodes { id } } }",
     )
     .await;
+    drop(f);
     assert!(next.errors.is_empty(), "{:?}", messages(&next));
-    assert_eq!(ids_of(&data(&next)["mangas"]["nodes"]), vec![3]);
+    assert_eq!(
+        ids_of(data(&next).pointer("/mangas/nodes").unwrap()),
+        vec![3]
+    );
 }
 
 #[tokio::test]
@@ -416,37 +422,63 @@ async fn mangas_root_filters_by_condition_filter_and_category() {
         "{ mangas(filter: {inLibrary: {equalTo: true}}) { nodes { id } } }",
     )
     .await;
-    assert_eq!(ids_of(&data(&library)["mangas"]["nodes"]), vec![1]);
+    assert_eq!(
+        ids_of(data(&library).pointer("/mangas/nodes").unwrap()),
+        vec![1]
+    );
     let status = run(
         &f,
         admin(),
         "{ mangas(condition: {status: ONGOING}) { nodes { id } } }",
     )
     .await;
-    assert_eq!(ids_of(&data(&status)["mangas"]["nodes"]), vec![1]);
+    assert_eq!(
+        ids_of(data(&status).pointer("/mangas/nodes").unwrap()),
+        vec![1]
+    );
     let by_condition = run(
         &f,
         admin(),
         "{ mangas(condition: {categoryIds: [0]}) { nodes { id } } }",
     )
     .await;
-    assert_eq!(ids_of(&data(&by_condition)["mangas"]["nodes"]), vec![1]);
+    assert_eq!(
+        ids_of(data(&by_condition).pointer("/mangas/nodes").unwrap()),
+        vec![1]
+    );
     let by_category = run(
         &f,
         admin(),
         "{ mangas(filter: {categoryId: {equalTo: 0}}) { nodes { id } } }",
     )
     .await;
-    assert_eq!(ids_of(&data(&by_category)["mangas"]["nodes"]), vec![1]);
+    assert_eq!(
+        ids_of(data(&by_category).pointer("/mangas/nodes").unwrap()),
+        vec![1]
+    );
     let default_category = run(
         &f,
         admin(),
         "{ mangas(filter: {categoryId: {isNull: true}}) { nodes { id } } }",
     )
     .await;
+    drop(f);
     assert_eq!(
-        ids_of(&data(&default_category)["mangas"]["nodes"]),
+        ids_of(data(&default_category).pointer("/mangas/nodes").unwrap()),
         vec![2, 3]
+    );
+}
+
+#[test]
+fn invalid_cursor_keeps_the_parse_error_and_client_message() {
+    let error = super::parse_cursor::<i32>("invalid").unwrap_err();
+    assert_eq!(error.message, r#"For input string: "invalid""#);
+    assert!(
+        error
+            .source
+            .as_deref()
+            .unwrap()
+            .is::<std::num::ParseIntError>()
     );
 }
 
@@ -456,6 +488,7 @@ async fn mangas_root_rejects_invalid_cursor_and_visitors() {
     let bad = run(&f, admin(), "{ mangas(after: \"abc\") { nodes { id } } }").await;
     assert_eq!(messages(&bad), vec!["For input string: \"abc\"".to_owned()]);
     let visitor = run(&f, UserType::Visitor, "{ mangas { totalCount } }").await;
+    drop(f);
     assert!(failed(&visitor));
 }
 
@@ -469,6 +502,7 @@ async fn chapter_root_returns_chapter_or_reports_missing() {
         json!({"chapter": {"id": 11, "name": "Ch 2", "chapterNumber": 2.0}})
     );
     let missing = run(&f, admin(), "{ chapter(id: 999) { id } }").await;
+    drop(f);
     assert_eq!(
         messages(&missing),
         vec!["Chapter not found: 999".to_owned()]
@@ -484,12 +518,13 @@ async fn chapters_root_orders_by_number_with_kotlin_float_cursors() {
         "{ chapters(condition: {mangaId: 1}, order: [{by: CHAPTER_NUMBER, byType: DESC}]) { totalCount nodes { id name } edges { cursor } } }",
     )
     .await;
+    drop(f);
     assert!(res.errors.is_empty(), "{:?}", messages(&res));
-    let body = data(&res)["chapters"].clone();
-    assert_eq!(body["totalCount"], json!(2));
-    assert_eq!(ids_of(&body["nodes"]), vec![11, 10]);
-    assert_eq!(body["edges"][0]["cursor"], json!("11-2.0"));
-    assert_eq!(body["edges"][1]["cursor"], json!("10-1.0"));
+    let body = data(&res).get("chapters").unwrap().clone();
+    assert_eq!(*body.get("totalCount").unwrap(), json!(2));
+    assert_eq!(ids_of(body.get("nodes").unwrap()), vec![11, 10]);
+    body.assert_at("/edges/0/cursor", json!("11-2.0"));
+    body.assert_at("/edges/1/cursor", json!("10-1.0"));
 }
 
 #[tokio::test]
@@ -501,17 +536,24 @@ async fn chapters_root_filters_by_library_and_read_state() {
         "{ chapters(filter: {inLibrary: {equalTo: true}}) { nodes { id } } }",
     )
     .await;
-    assert_eq!(ids_of(&data(&library)["chapters"]["nodes"]), vec![10, 11]);
+    assert_eq!(
+        ids_of(data(&library).pointer("/chapters/nodes").unwrap()),
+        vec![10, 11]
+    );
     let read = run(
         &f,
         admin(),
         "{ chapters(filter: {isRead: {equalTo: true}}) { nodes { id } } }",
     )
     .await;
-    assert_eq!(ids_of(&data(&read)["chapters"]["nodes"]), vec![10]);
+    assert_eq!(
+        ids_of(data(&read).pointer("/chapters/nodes").unwrap()),
+        vec![10]
+    );
     let bad = run(&f, admin(), "{ chapters(after: \"zz\") { nodes { id } } }").await;
     assert_eq!(messages(&bad), vec!["For input string: \"zz\"".to_owned()]);
     let visitor = run(&f, UserType::Visitor, "{ chapters { totalCount } }").await;
+    drop(f);
     assert!(failed(&visitor));
 }
 
@@ -545,6 +587,7 @@ async fn update_manga_root_sets_library_membership() {
         "mutation { updateManga(input: {id: 999, patch: {inLibrary: true}}) { manga { id } } }",
     )
     .await;
+    drop(f);
     assert!(failed(&missing));
 }
 
@@ -558,7 +601,7 @@ async fn update_mangas_root_updates_each_manga() {
     )
     .await;
     assert!(res.errors.is_empty(), "{:?}", messages(&res));
-    let mangas = data(&res)["updateMangas"]["mangas"].clone();
+    let mangas = data(&res).pointer("/updateMangas/mangas").unwrap().clone();
     assert_eq!(ids_of(&mangas), vec![1, 3]);
     assert!(
         mangas
@@ -580,6 +623,7 @@ async fn update_mangas_root_updates_each_manga() {
         "mutation { updateMangas(input: {ids: [999], patch: {inLibrary: true}}) { mangas { id } } }",
     )
     .await;
+    drop(f);
     assert!(failed(&missing));
 }
 
@@ -592,6 +636,7 @@ async fn fetch_manga_root_refreshes_details_and_reports_source_failures() {
         "mutation { fetchManga(input: {clientMutationId: \"f\", id: 2}) { clientMutationId manga { id author } } }",
     )
     .await;
+    drop(f);
     assert!(res.errors.is_empty(), "{:?}", messages(&res));
     assert_eq!(
         data(&res),
@@ -604,8 +649,9 @@ async fn fetch_manga_root_refreshes_details_and_reports_source_failures() {
         "mutation { fetchManga(input: {id: 2}) { manga { id } } }",
     )
     .await;
+    drop(failing);
     assert!(failed(&err));
-    assert_eq!(data(&err)["fetchManga"], Value::Null);
+    assert_eq!(*data(&err).get("fetchManga").unwrap(), Value::Null);
 }
 
 #[tokio::test]
@@ -617,12 +663,17 @@ async fn fetch_manga_and_chapters_root_returns_partial_data_with_error() {
         "mutation { fetchMangaAndChapters(input: {id: 2, fetchManga: true, fetchChapters: true}) { manga { id author } chapters { name } } }",
     )
     .await;
+    drop(f);
     assert!(res.errors.is_empty(), "{:?}", messages(&res));
     assert_eq!(
-        data(&res)["fetchMangaAndChapters"]["manga"]["author"],
+        *data(&res)
+            .pointer("/fetchMangaAndChapters/manga/author")
+            .unwrap(),
         json!("Updated Author")
     );
-    let names: Vec<String> = data(&res)["fetchMangaAndChapters"]["chapters"]
+    let names: Vec<String> = data(&res)
+        .pointer("/fetchMangaAndChapters/chapters")
+        .unwrap()
         .as_array()
         .into_iter()
         .flatten()
@@ -637,13 +688,18 @@ async fn fetch_manga_and_chapters_root_returns_partial_data_with_error() {
         "mutation { fetchMangaAndChapters(input: {id: 2, fetchManga: true, fetchChapters: true}) { manga { id author } chapters { name } } }",
     )
     .await;
+    drop(failing);
     assert!(failed(&partial));
     assert_eq!(
-        data(&partial)["fetchMangaAndChapters"]["manga"]["id"],
+        *data(&partial)
+            .pointer("/fetchMangaAndChapters/manga/id")
+            .unwrap(),
         json!(2)
     );
     assert_eq!(
-        data(&partial)["fetchMangaAndChapters"]["manga"]["author"],
+        *data(&partial)
+            .pointer("/fetchMangaAndChapters/manga/author")
+            .unwrap(),
         json!(null)
     );
 }
@@ -670,13 +726,17 @@ async fn set_and_delete_manga_meta_roots() {
         json!({"deleteMangaMeta": {"clientMutationId": "d", "meta": {"key": "k1", "value": "v1"}, "manga": {"id": 1}}})
     );
     let again = run(&f, admin(), del).await;
-    assert_eq!(data(&again)["deleteMangaMeta"]["meta"], Value::Null);
+    assert_eq!(
+        *data(&again).pointer("/deleteMangaMeta/meta").unwrap(),
+        Value::Null
+    );
     let bad = run(
         &f,
         admin(),
         "mutation { setMangaMeta(input: {meta: {key: \"k\", value: \"v\", mangaId: 999}}) { meta { key } } }",
     )
     .await;
+    drop(f);
     assert!(failed(&bad));
 }
 
@@ -690,10 +750,11 @@ async fn set_and_delete_manga_metas_roots() {
     )
     .await;
     assert!(set.errors.is_empty(), "{:?}", messages(&set));
-    let body = data(&set)["setMangaMetas"].clone();
-    assert_eq!(body["metas"].as_array().map(Vec::len), Some(4));
+    let body = data(&set).get("setMangaMetas").unwrap().clone();
+    assert_eq!(body.get("metas").unwrap().as_array().map(Vec::len), Some(4));
     assert!(
-        body["metas"]
+        body.get("metas")
+            .unwrap()
             .as_array()
             .into_iter()
             .flatten()
@@ -701,7 +762,7 @@ async fn set_and_delete_manga_metas_roots() {
                 && m["key"] == json!("a")
                 && m["value"] == json!("3"))
     );
-    assert_eq!(ids_of(&body["mangas"]), vec![1, 2]);
+    assert_eq!(ids_of(body.get("mangas").unwrap()), vec![1, 2]);
     let del = run(
         &f,
         admin(),
@@ -719,6 +780,7 @@ async fn set_and_delete_manga_metas_roots() {
         "mutation { deleteMangaMetas(input: {items: [{mangaIds: [1]}]}) { metas { key } } }",
     )
     .await;
+    drop(f);
     assert_eq!(
         messages(&bad),
         vec!["Either 'keys' or 'prefixes' must be provided for each item".to_owned()]
@@ -745,6 +807,7 @@ async fn update_chapter_root_clamps_progress_to_page_count() {
         "mutation { updateChapter(input: {id: 999, patch: {isRead: true}}) { chapter { id } } }",
     )
     .await;
+    drop(f);
     assert!(failed(&missing));
 }
 
@@ -758,7 +821,10 @@ async fn update_chapters_root_updates_each_chapter() {
     )
     .await;
     assert!(res.errors.is_empty(), "{:?}", messages(&res));
-    let chapters = data(&res)["updateChapters"]["chapters"].clone();
+    let chapters = data(&res)
+        .pointer("/updateChapters/chapters")
+        .unwrap()
+        .clone();
     assert_eq!(ids_of(&chapters), vec![10, 11]);
     assert!(
         chapters
@@ -773,6 +839,7 @@ async fn update_chapters_root_updates_each_chapter() {
         "mutation { updateChapters(input: {ids: [], patch: {isRead: true}}) { chapters { id } } }",
     )
     .await;
+    drop(f);
     assert_eq!(data(&empty), json!({"updateChapters": {"chapters": []}}));
 }
 
@@ -785,9 +852,17 @@ async fn fetch_chapters_root_adds_source_chapters() {
         "mutation { fetchChapters(input: {clientMutationId: \"fc\", mangaId: 2}) { clientMutationId chapters { name } } }",
     )
     .await;
+    drop(f);
     assert!(res.errors.is_empty(), "{:?}", messages(&res));
-    assert_eq!(data(&res)["fetchChapters"]["clientMutationId"], json!("fc"));
-    let names: Vec<String> = data(&res)["fetchChapters"]["chapters"]
+    assert_eq!(
+        *data(&res)
+            .pointer("/fetchChapters/clientMutationId")
+            .unwrap(),
+        json!("fc")
+    );
+    let names: Vec<String> = data(&res)
+        .pointer("/fetchChapters/chapters")
+        .unwrap()
         .as_array()
         .into_iter()
         .flatten()
@@ -801,8 +876,9 @@ async fn fetch_chapters_root_adds_source_chapters() {
         "mutation { fetchChapters(input: {mangaId: 2}) { chapters { name } } }",
     )
     .await;
+    drop(failing);
     assert!(failed(&err));
-    assert_eq!(data(&err)["fetchChapters"], Value::Null);
+    assert_eq!(*data(&err).get("fetchChapters").unwrap(), Value::Null);
 }
 
 #[tokio::test]
@@ -827,13 +903,17 @@ async fn set_and_delete_chapter_meta_roots() {
         json!({"deleteChapterMeta": {"clientMutationId": "d", "meta": {"key": "ck", "value": "cv"}, "chapter": {"id": 10}}})
     );
     let again = run(&f, admin(), del).await;
-    assert_eq!(data(&again)["deleteChapterMeta"]["meta"], Value::Null);
+    assert_eq!(
+        *data(&again).pointer("/deleteChapterMeta/meta").unwrap(),
+        Value::Null
+    );
     let bad = run(
         &f,
         admin(),
         "mutation { setChapterMeta(input: {meta: {key: \"k\", value: \"v\", chapterId: 999}}) { meta { key } } }",
     )
     .await;
+    drop(f);
     assert!(failed(&bad));
 }
 
@@ -848,13 +928,15 @@ async fn set_and_delete_chapter_metas_roots() {
     .await;
     assert!(set.errors.is_empty(), "{:?}", messages(&set));
     assert_eq!(
-        data(&set)["setChapterMetas"]["metas"]
+        data(&set)
+            .pointer("/setChapterMetas/metas")
+            .unwrap()
             .as_array()
             .map(Vec::len),
         Some(2)
     );
     assert_eq!(
-        ids_of(&data(&set)["setChapterMetas"]["chapters"]),
+        ids_of(data(&set).pointer("/setChapterMetas/chapters").unwrap()),
         vec![10, 11]
     );
     let del = run(
@@ -874,6 +956,7 @@ async fn set_and_delete_chapter_metas_roots() {
         "mutation { deleteChapterMetas(input: {items: [{chapterIds: [10]}]}) { metas { key } } }",
     )
     .await;
+    drop(f);
     assert_eq!(
         messages(&bad),
         vec!["Either 'keys' or 'prefixes' must be provided for each item".to_owned()]
@@ -908,7 +991,7 @@ async fn fetch_chapter_pages_root_builds_page_urls() {
     )
     .await;
     assert_eq!(
-        data(&plain)["fetchChapterPages"]["pages"][0],
+        *data(&plain).pointer("/fetchChapterPages/pages/0").unwrap(),
         json!("/api/v1/manga/2/chapter/1/page/0")
     );
     let missing = run(
@@ -917,6 +1000,7 @@ async fn fetch_chapter_pages_root_builds_page_urls() {
         "mutation { fetchChapterPages(input: {chapterId: 999}) { pages } }",
     )
     .await;
+    drop(f);
     assert!(failed(&missing));
 }
 
@@ -994,6 +1078,7 @@ async fn update_manga_queues_only_uninitialized_mangas() {
         messages(&uninitialized)
     );
     let status = f.updater.status();
+    drop(f);
     assert_eq!(status.total_jobs, 1);
     assert_eq!(
         status
@@ -1016,6 +1101,7 @@ async fn update_mangas_queues_uninitialized_mangas_for_any_patch() {
     .await;
     assert!(res.errors.is_empty(), "{:?}", messages(&res));
     let status = f.updater.status();
+    drop(f);
     assert_eq!(
         status
             .manga_updates
@@ -1024,7 +1110,7 @@ async fn update_mangas_queues_uninitialized_mangas_for_any_patch() {
             .collect::<Vec<_>>(),
         vec![2]
     );
-    assert_eq!(status.manga_updates[0].user_id, Some(1));
+    assert_eq!(status.manga_updates.first().unwrap().user_id, Some(1));
 }
 
 #[tokio::test]
@@ -1053,6 +1139,7 @@ async fn update_manga_in_library_downloads_and_removes_thumbnail() {
     .await;
     assert!(removed.errors.is_empty(), "{:?}", messages(&removed));
     assert!(wait_until(|| !has_download(&f.downloads(), 1)).await);
+    drop(f);
 }
 
 #[tokio::test]
@@ -1092,6 +1179,7 @@ async fn handle_manga_thumbnail_skips_local_source_and_reports_missing_manga() {
         .unwrap();
     handle(&f, 1).await.unwrap();
     assert!(!has_download(&f.downloads(), 1));
+    drop(f);
 }
 
 async fn handle(f: &Fixture, manga_id: i64) -> Result<(), crate::pages::Error> {
@@ -1117,15 +1205,19 @@ async fn handle(f: &Fixture, manga_id: i64) -> Result<(), crate::pages::Error> {
 async fn thumbnail_refresh_reads_the_updated_url_and_reports_failures() {
     let f = fixture(FakeSource::new(false)).await;
     let refresher = UpdateThumbnailRefresh::new(Arc::clone(&f.db), Arc::clone(&f.registry));
+    drop(f);
     assert_eq!(
         refresher.refresh_thumbnail_url(2).await.unwrap(),
         Some("/thumb/refreshed.jpg".to_owned())
     );
     assert!(refresher.refresh_thumbnail_url(999).await.is_err());
+    drop(refresher);
     let failing = fixture(FakeSource::new(true)).await;
     let refresher =
         UpdateThumbnailRefresh::new(Arc::clone(&failing.db), Arc::clone(&failing.registry));
+    drop(failing);
     assert!(refresher.refresh_thumbnail_url(2).await.is_err());
+    drop(refresher);
 }
 
 #[tokio::test]
@@ -1149,9 +1241,15 @@ async fn update_chapter_pushes_koreader_progress_once_per_chapter() {
     tokio::time::sleep(Duration::from_millis(900)).await;
     let puts = f.transport.puts();
     assert_eq!(puts.len(), 1);
-    assert!(puts[0].0.ends_with("/syncs/progress"));
-    assert_eq!(puts[0].1["document"], json!("hash-11"));
-    assert_eq!(puts[0].1["progress"], json!("7"));
+    assert!(puts.first().unwrap().0.ends_with("/syncs/progress"));
+    assert_eq!(
+        *puts.first().unwrap().1.get("document").unwrap(),
+        json!("hash-11")
+    );
+    assert_eq!(
+        *puts.first().unwrap().1.get("progress").unwrap(),
+        json!("7")
+    );
     let bookmarked = run(
         &f,
         admin(),
@@ -1174,13 +1272,18 @@ async fn fetch_chapter_pages_reports_koreader_conflict() {
         "mutation { fetchChapterPages(input: {chapterId: 10}) { syncConflict { deviceName remotePage } pages } }",
     )
     .await;
+    drop(f);
     assert!(res.errors.is_empty(), "{:?}", messages(&res));
     assert_eq!(
-        data(&res)["fetchChapterPages"]["syncConflict"],
+        *data(&res)
+            .pointer("/fetchChapterPages/syncConflict")
+            .unwrap(),
         json!({"deviceName": "Kindle", "remotePage": 8})
     );
     assert_eq!(
-        data(&res)["fetchChapterPages"]["pages"]
+        data(&res)
+            .pointer("/fetchChapterPages/pages")
+            .unwrap()
             .as_array()
             .unwrap()
             .len(),
@@ -1202,9 +1305,10 @@ async fn fetch_chapter_pages_applies_keep_remote_koreader_progress() {
         "mutation { fetchChapterPages(input: {chapterId: 10}) { syncConflict { deviceName } chapter { lastPageRead } } }",
     )
     .await;
+    drop(f);
     assert!(res.errors.is_empty(), "{:?}", messages(&res));
     assert_eq!(
-        data(&res)["fetchChapterPages"],
+        *data(&res).get("fetchChapterPages").unwrap(),
         json!({"syncConflict": null, "chapter": {"lastPageRead": 8}})
     );
 }
@@ -1223,9 +1327,12 @@ async fn fetch_chapter_pages_reads_download_as_cbz_setting() {
         "mutation { fetchChapterPages(input: {chapterId: 10}) { pages } }",
     )
     .await;
+    drop(f);
     assert!(res.errors.is_empty(), "{:?}", messages(&res));
     assert_eq!(
-        data(&res)["fetchChapterPages"]["pages"]
+        data(&res)
+            .pointer("/fetchChapterPages/pages")
+            .unwrap()
             .as_array()
             .unwrap()
             .len(),

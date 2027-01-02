@@ -5,13 +5,13 @@ use axum::response::{IntoResponse, Response};
 
 use super::request::header_str;
 
-pub fn is_ambiguous(path: &str) -> bool {
+pub(crate) fn is_ambiguous(path: &str) -> bool {
     path.as_bytes()
         .windows(3)
         .any(|window| window.eq_ignore_ascii_case(b"%2f"))
 }
 
-pub fn request_uri(headers: &HeaderMap, uri: &Uri) -> String {
+pub(crate) fn request_uri(headers: &HeaderMap, uri: &Uri) -> String {
     let host = header_str(headers, &HOST).unwrap_or("localhost");
     let target = uri
         .path_and_query()
@@ -19,11 +19,11 @@ pub fn request_uri(headers: &HeaderMap, uri: &Uri) -> String {
     format!("http://{host}{target}")
 }
 
-pub fn ambiguous_separator(uri: &str) -> Response {
+pub(crate) fn ambiguous_separator(uri: &str) -> Response {
     error_page("Ambiguous URI path separator", uri)
 }
 
-pub fn invalid_h2c(uri: &str) -> Response {
+pub(crate) fn invalid_h2c(uri: &str) -> Response {
     error_page("Invalid h2c upgrade headers", uri)
 }
 

@@ -308,7 +308,7 @@ fn persistence_roundtrip_and_missing_file() {
     fs::write(&file, "not-json").unwrap();
     assert_eq!(load_download_queue(&file), Vec::<i32>::new());
 
-    let _ = fs::remove_dir_all(&dir);
+    crate::remove_test_dir(&dir);
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn cleanup_parent_folders_stops_at_root_and_non_empty() {
     assert!(!sibling_dir.exists());
     assert!(root.join("src2").exists());
 
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
@@ -386,15 +386,18 @@ async fn provider_cbz_folder_and_delete() {
     let row = rows.next().await.unwrap().unwrap();
     assert_eq!(row.get::<Option<String>>(0).unwrap(), None);
 
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
 async fn manager_queue_user_ops_reorder_and_clear() {
     let root = temp_dir("mgr-ops");
     let (db, conn) = setup_db().await;
-    let sources = Arc::new(SourceRegistry::new());
-    let manager = DownloadQueue::new(db, sources, make_config(&root, true, 0));
+    let manager = DownloadQueue::new(
+        db,
+        Arc::new(SourceRegistry::new()),
+        make_config(&root, true, 0),
+    );
 
     let mut updates_rx = manager.subscribe_updates();
 
@@ -423,8 +426,11 @@ async fn manager_queue_user_ops_reorder_and_clear() {
 
     let old_status = manager.get_old_status(&status).await.unwrap();
     assert_eq!(old_status.queue.len(), 2);
-    assert_eq!(old_status.queue[0].manga.title, "Manga Ten");
-    assert_eq!(old_status.queue[0].chapter.name.as_ref(), "Ch 1");
+    assert_eq!(old_status.queue.first().unwrap().manga.title, "Manga Ten");
+    assert_eq!(
+        old_status.queue.first().unwrap().chapter.name.as_ref(),
+        "Ch 1"
+    );
 
     manager.reorder_by_id(102, 0).await.unwrap();
     let ids: Vec<i32> = manager
@@ -467,36 +473,38 @@ async fn manager_queue_user_ops_reorder_and_clear() {
     manager.clear().await.unwrap();
     assert_eq!(manager.status().queue, Vec::<DownloadQueueItem>::new());
 
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
 async fn downloader_cbz_and_local_source_and_errors() {
     let root = temp_dir("dl-run");
     let (db, conn) = setup_db().await;
-    let sources = Arc::new(SourceRegistry::new());
-    sources.register(100, HostSource::test(Arc::new(FakeSource::new(100, 2))));
+    let (cbz_path, manager) = {
+        let sources = Arc::new(SourceRegistry::new());
+        sources.register(100, HostSource::test(Arc::new(FakeSource::new(100, 2))));
 
-    let config = make_config(&root, true, 2);
-    let cbz_path = config
-        .layout
-        .resolve(&conn, 10, 101)
-        .await
-        .unwrap()
-        .unwrap()
-        .cbz;
-    let manager = DownloadQueue::new(db, Arc::clone(&sources), config);
+        let config = make_config(&root, true, 2);
+        let cbz_path = config
+            .layout
+            .resolve(&conn, 10, 101)
+            .await
+            .unwrap()
+            .unwrap()
+            .cbz;
+        (cbz_path, DownloadQueue::new(db, sources, config))
+    };
 
     manager.enqueue_for_user(1, &[101, 201]).await.unwrap();
 
-    for _ in 0..50 {
-        if manager.status().queue.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    assert_eq!(manager.status().queue, Vec::<DownloadQueueItem>::new());
+    let mut status = manager.subscribe_status();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        status.wait_for(|snapshot| snapshot.queue.is_empty() && snapshot.status == Status::Stopped),
+    )
+    .await
+    .expect("downloads did not finish")
+    .expect("download status channel closed");
     assert!(Path::new(&cbz_path).exists());
 
     let mut rows = conn
@@ -510,7 +518,11 @@ async fn downloader_cbz_and_local_source_and_errors() {
     assert_eq!(row.get::<i64>(0).unwrap(), 1);
     assert!(row.get::<Option<String>>(1).unwrap().is_some());
 
-    let _ = fs::remove_dir_all(&root);
+    assert_eq!(
+        tokio::fs::read(root.join("queue.json")).await.unwrap(),
+        b"[]"
+    );
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
@@ -534,11 +546,13 @@ async fn downloader_empty_chapter_and_retries() {
     .await
     .unwrap();
 
-    let sources = Arc::new(SourceRegistry::new());
-    sources.register(300, HostSource::test(Arc::new(FakeSource::new(300, 0))));
-    sources.register(400, HostSource::test(Arc::new(FakeSource::failing(400))));
+    let manager = {
+        let sources = Arc::new(SourceRegistry::new());
+        sources.register(300, HostSource::test(Arc::new(FakeSource::new(300, 0))));
+        sources.register(400, HostSource::test(Arc::new(FakeSource::failing(400))));
 
-    let manager = DownloadQueue::new(db, sources, make_config(&root, false, 2));
+        DownloadQueue::new(db, sources, make_config(&root, false, 2))
+    };
     manager.enqueue(&[301, 401]).await.unwrap();
 
     for _ in 0..50 {
@@ -562,7 +576,7 @@ async fn downloader_empty_chapter_and_retries() {
     }
 
     manager.stop().await;
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
@@ -590,44 +604,47 @@ async fn provider_download_chapter_files_paths_and_errors() {
         .await
         .unwrap()
         .unwrap();
-    let page_ctx = PageContext {
-        conn: &conn,
-        sources: &sources,
-        paths: &paths,
-        download_as_cbz: true,
-    };
+    {
+        let page_ctx = || PageContext {
+            conn: &conn,
+            sources: &sources,
+            paths: &paths,
+            download_as_cbz: true,
+        };
 
-    let err_zero = download_chapter_files(&page_ctx, 10, 101, 0, |_, _| async { Ok(()) }).await;
-    assert!(err_zero.is_err());
+        let err_zero =
+            download_chapter_files(&page_ctx(), 10, 101, 0, |_, _| async { Ok(()) }).await;
+        assert!(err_zero.is_err());
 
-    let mut progress_steps = Vec::new();
-    let ok = download_chapter_files(&page_ctx, 10, 101, 2, |progress, _| {
-        progress_steps.push(progress);
-        async { Ok(()) }
-    })
-    .await
-    .unwrap();
-    assert!(ok);
-    assert_eq!(progress_steps, vec![0.5, 1.0]);
-    assert!(Path::new(&paths.cbz).exists());
-    assert!(!Path::new(&paths.cache_dir).exists());
-
-    let mut rows = conn
-        .query("SELECT koreader_hash FROM chapter WHERE id = 101", ())
+        let mut progress_steps = Vec::new();
+        let ok = download_chapter_files(&page_ctx(), 10, 101, 2, |progress, _| {
+            progress_steps.push(progress);
+            async { Ok(()) }
+        })
         .await
         .unwrap();
-    let row = rows.next().await.unwrap().unwrap();
-    assert!(row.get::<Option<String>>(0).unwrap().is_some());
+        assert!(ok);
+        assert_eq!(progress_steps, vec![0.5, 1.0]);
+        assert!(Path::new(&paths.cbz).exists());
+        assert!(!Path::new(&paths.cache_dir).exists());
 
-    let mut cached_steps = Vec::new();
-    let ok_existing = download_chapter_files(&page_ctx, 10, 101, 2, |progress, _| {
-        cached_steps.push(progress);
-        async { Ok(()) }
-    })
-    .await
-    .unwrap();
-    assert!(ok_existing);
-    assert_eq!(cached_steps, vec![1.0]);
+        let mut rows = conn
+            .query("SELECT koreader_hash FROM chapter WHERE id = 101", ())
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert!(row.get::<Option<String>>(0).unwrap().is_some());
+
+        let mut cached_steps = Vec::new();
+        let ok_existing = download_chapter_files(&page_ctx(), 10, 101, 2, |progress, _| {
+            cached_steps.push(progress);
+            async { Ok(()) }
+        })
+        .await
+        .unwrap();
+        assert!(ok_existing);
+        assert_eq!(cached_steps, vec![1.0]);
+    }
 
     let paths_folder = config
         .layout
@@ -635,31 +652,35 @@ async fn provider_download_chapter_files_paths_and_errors() {
         .await
         .unwrap()
         .unwrap();
-    let folder_ctx = PageContext {
-        conn: &conn,
-        sources: &sources,
-        paths: &paths_folder,
-        download_as_cbz: false,
-    };
+    drop(config);
     fs::create_dir_all(&paths_folder.download_dir).unwrap();
     fs::write(
         Path::new(&paths_folder.download_dir).join("001.png"),
         TINY_PNG,
     )
     .unwrap();
-    let err_mismatch =
-        download_chapter_files(&folder_ctx, 10, 102, 2, |_, _| async { Ok(()) }).await;
-    assert!(err_mismatch.is_err());
+    let ok_folder = {
+        let folder_ctx = || PageContext {
+            conn: &conn,
+            sources: &sources,
+            paths: &paths_folder,
+            download_as_cbz: false,
+        };
+        let err_mismatch =
+            download_chapter_files(&folder_ctx(), 10, 102, 2, |_, _| async { Ok(()) }).await;
+        assert!(err_mismatch.is_err());
 
-    fs::remove_dir_all(&paths_folder.download_dir).unwrap();
-    let ok_folder = download_chapter_files(&folder_ctx, 10, 102, 2, |_, _| async { Ok(()) })
-        .await
-        .unwrap();
+        fs::remove_dir_all(&paths_folder.download_dir).unwrap();
+        download_chapter_files(&folder_ctx(), 10, 102, 2, |_, _| async { Ok(()) })
+            .await
+            .unwrap()
+    };
+    drop(sources);
     assert!(ok_folder);
     assert!(Path::new(&paths_folder.download_dir).exists());
     assert!(!Path::new(&paths_folder.cache_dir).exists());
 
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
@@ -667,9 +688,14 @@ async fn manager_status_updates_cbz_dequeue_and_restore() {
     let root = temp_dir("mgr-extra");
     let (db, _conn) = setup_db().await;
     let sources = Arc::new(SourceRegistry::new());
-    let config = make_config(&root, false, 0);
-    let queue_file = config.queue_file.clone();
-    let manager = DownloadQueue::new(db, Arc::clone(&sources), config);
+    let (queue_file, manager) = {
+        let config = make_config(&root, false, 0);
+        let queue_file = config.queue_file.clone();
+        (
+            queue_file,
+            DownloadQueue::new(db, Arc::clone(&sources), config),
+        )
+    };
 
     assert!(!manager.download_as_cbz());
     manager.set_download_as_cbz(true);
@@ -692,8 +718,8 @@ async fn manager_status_updates_cbz_dequeue_and_restore() {
     let with_initial = manager.get_download_updates(true);
     let initial = with_initial.initial.unwrap();
     assert_eq!(initial.len(), 2);
-    assert_eq!(initial[0].chapter_id, 101);
-    assert_eq!(initial[1].chapter_id, 102);
+    assert_eq!(initial.first().unwrap().chapter_id, 101);
+    assert_eq!(initial.get(1).unwrap().chapter_id, 102);
 
     let removed = manager.dequeue(&[101, 999]).await.unwrap();
     assert_eq!(removed, vec![101]);
@@ -704,7 +730,7 @@ async fn manager_status_updates_cbz_dequeue_and_restore() {
     let status_msg = Arc::clone(&status_rx.borrow_and_update());
     assert_eq!(status_msg.status, Status::Stopped);
     assert_eq!(status_msg.queue.len(), 1);
-    assert_eq!(status_msg.queue[0].chapter_id, 102);
+    assert_eq!(status_msg.queue.first().unwrap().chapter_id, 102);
 
     manager.clear().await.unwrap();
     assert_eq!(load_download_queue(&queue_file), Vec::<i32>::new());
@@ -722,17 +748,19 @@ async fn manager_status_updates_cbz_dequeue_and_restore() {
         .collect();
     assert_eq!(restored_ids, vec![101, 102]);
 
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
 async fn manager_start_parallel_and_downloader_is_active() {
     let root = temp_dir("mgr-start");
     let (db, conn) = setup_db().await;
-    let sources = Arc::new(SourceRegistry::new());
-    sources.register(100, HostSource::test(Arc::new(FakeSource::new(100, 2))));
+    let manager = {
+        let sources = Arc::new(SourceRegistry::new());
+        sources.register(100, HostSource::test(Arc::new(FakeSource::new(100, 2))));
 
-    let manager = DownloadQueue::new(db, sources, make_config(&root, true, 0));
+        DownloadQueue::new(db, sources, make_config(&root, true, 0))
+    };
     manager.start().await;
     assert_eq!(manager.status().status, Status::Stopped);
 
@@ -762,7 +790,7 @@ async fn manager_start_parallel_and_downloader_is_active() {
     manager.set_max_sources_in_parallel(0).await;
     assert_eq!(manager.status().status, Status::Stopped);
 
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
@@ -776,6 +804,7 @@ async fn chapter_layout_uses_kotlin_title_paths() {
         sources: Arc::clone(&sources),
     };
     let label = build_valid_filename(&sources.get(100).unwrap().info().display_name);
+    drop(sources);
     let expected = PathBuf::from("dl")
         .join("mangas")
         .join(&label)
@@ -797,6 +826,7 @@ async fn chapter_layout_uses_kotlin_title_paths() {
     let grouped = layout.resolve(&conn, 10, 101).await.unwrap().unwrap();
     assert!(grouped.download_dir.ends_with("Grp_Ch 1"));
     assert!(layout.resolve(&conn, 20, 101).await.unwrap().is_none());
+    drop(layout);
 }
 
 struct SlowTrackingSource {
@@ -999,10 +1029,12 @@ async fn race_1_duplicate_workers_same_source() {
         max_global,
     ));
     let max_per_source = Arc::clone(&src.max_per_source);
-    let sources = Arc::new(SourceRegistry::new());
-    sources.register(100, HostSource::test(src));
+    let manager = {
+        let sources = Arc::new(SourceRegistry::new());
+        sources.register(100, HostSource::test(src));
 
-    let manager = Arc::new(DownloadQueue::new(db, sources, make_config(&root, true, 2)));
+        Arc::new(DownloadQueue::new(db, sources, make_config(&root, true, 2)))
+    };
     let ids: Vec<i32> = (500..520).collect();
     manager.enqueue(&ids).await.unwrap();
 
@@ -1030,7 +1062,7 @@ async fn race_1_duplicate_workers_same_source() {
         "duplicate workers ran concurrently for same source: max={}",
         max_per_source.load(Ordering::SeqCst)
     );
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1055,10 +1087,12 @@ async fn race_2_stop_leaves_no_detached_worker() {
         max_global,
     ));
     let fetch_calls = Arc::clone(&src.fetch_calls);
-    let sources = Arc::new(SourceRegistry::new());
-    sources.register(100, HostSource::test(src));
+    let manager = {
+        let sources = Arc::new(SourceRegistry::new());
+        sources.register(100, HostSource::test(src));
 
-    let manager = Arc::new(DownloadQueue::new(db, sources, make_config(&root, true, 2)));
+        Arc::new(DownloadQueue::new(db, sources, make_config(&root, true, 2)))
+    };
     let ids: Vec<i32> = (600..620).collect();
     manager.enqueue(&ids).await.unwrap();
 
@@ -1090,7 +1124,7 @@ async fn race_2_stop_leaves_no_detached_worker() {
         calls_after, calls_at_clear,
         "detached worker kept fetching after clear()"
     );
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
@@ -1107,10 +1141,12 @@ async fn race_3_uncancellable_schedule_start() {
         max_global,
     ));
     let fetch_calls = Arc::clone(&src.fetch_calls);
-    let sources = Arc::new(SourceRegistry::new());
-    sources.register(100, HostSource::test(src));
+    let manager = {
+        let sources = Arc::new(SourceRegistry::new());
+        sources.register(100, HostSource::test(src));
 
-    let manager = DownloadQueue::new(db, sources, make_config(&root, true, 2));
+        DownloadQueue::new(db, sources, make_config(&root, true, 2))
+    };
     manager.enqueue(&[101]).await.unwrap();
     manager.stop().await;
 
@@ -1122,7 +1158,7 @@ async fn race_3_uncancellable_schedule_start() {
         0,
         "delayed schedule_start restarted downloads after stop()"
     );
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1153,22 +1189,24 @@ async fn race_4_dropped_updates_and_refresh_toctou() {
     }
     let active_global = Arc::new(AtomicUsize::new(0));
     let max_global = Arc::new(AtomicUsize::new(0));
-    let sources = Arc::new(SourceRegistry::new());
-    for src_idx in 0..4 {
-        let source_id = 800 + i64::from(src_idx);
-        sources.register(
-            source_id,
-            HostSource::test(Arc::new(SlowTrackingSource::new(
+    let manager = {
+        let sources = Arc::new(SourceRegistry::new());
+        for src_idx in 0..4 {
+            let source_id = 800 + i64::from(src_idx);
+            sources.register(
                 source_id,
-                1,
-                Duration::from_millis(25),
-                Arc::clone(&active_global),
-                Arc::clone(&max_global),
-            ))),
-        );
-    }
+                HostSource::test(Arc::new(SlowTrackingSource::new(
+                    source_id,
+                    1,
+                    Duration::from_millis(25),
+                    Arc::clone(&active_global),
+                    Arc::clone(&max_global),
+                ))),
+            );
+        }
 
-    let manager = Arc::new(DownloadQueue::new(db, sources, make_config(&root, true, 1)));
+        Arc::new(DownloadQueue::new(db, sources, make_config(&root, true, 1)))
+    };
     manager.enqueue(&[800, 801, 802, 803]).await.unwrap();
 
     let barrier = Arc::new(tokio::sync::Barrier::new(4));
@@ -1180,7 +1218,7 @@ async fn race_4_dropped_updates_and_refresh_toctou() {
             b.wait().await;
             for iter in 0..40 {
                 let target_ch = 800 + ((worker + iter) % 4);
-                let _ = mgr.reorder_by_id(target_ch, 0).await;
+                mgr.reorder_by_id(target_ch, 0).await.unwrap();
                 mgr.start().await;
             }
         }));
@@ -1195,7 +1233,7 @@ async fn race_4_dropped_updates_and_refresh_toctou() {
         "refresh_downloaders TOCTOU exceeded max_sources_in_parallel=1: max={}",
         max_global.load(Ordering::SeqCst)
     );
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[test]
@@ -1221,7 +1259,7 @@ fn stored_cbz_and_comic_info_compression() {
     let xml = archive.by_name("ComicInfo.xml").unwrap();
     assert_eq!(xml.compression(), zip::CompressionMethod::Deflated);
     drop(xml);
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
@@ -1253,23 +1291,28 @@ async fn parallel_page_pipeline_and_cancel() {
     let sources = Arc::new(SourceRegistry::new());
     sources.register(100, HostSource::test(src));
 
-    let config = make_config(&root, true, 1);
-    let paths = config
+    let paths = make_config(&root, true, 1)
         .layout
         .resolve(&conn, 10, 101)
         .await
         .unwrap()
         .unwrap();
-    let page_ctx = PageContext {
-        conn: &conn,
-        sources: &sources,
-        paths: &paths,
-        download_as_cbz: true,
-    };
 
-    let ok = download_chapter_files(&page_ctx, 10, 101, 8, |_, _| async { Ok(()) })
-        .await
-        .unwrap();
+    let ok = download_chapter_files(
+        &PageContext {
+            conn: &conn,
+            sources: &sources,
+            paths: &paths,
+            download_as_cbz: true,
+        },
+        10,
+        101,
+        8,
+        |_, _| async { Ok(()) },
+    )
+    .await
+    .unwrap();
+    drop(sources);
     assert!(ok);
     assert_eq!(fetch_calls.load(Ordering::SeqCst), 8);
     let observed_max = max_global.load(Ordering::SeqCst);
@@ -1282,7 +1325,7 @@ async fn parallel_page_pipeline_and_cancel() {
         "exceeded bounded concurrency of 4: max={observed_max}"
     );
     assert!(Path::new(&paths.cbz).exists());
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
@@ -1322,8 +1365,11 @@ async fn lagged_updates_resync_snapshot() {
         .await
         .unwrap();
     }
-    let sources = Arc::new(SourceRegistry::new());
-    let manager = DownloadQueue::new(db, sources, make_config(&root, true, 0));
+    let manager = DownloadQueue::new(
+        db,
+        Arc::new(SourceRegistry::new()),
+        make_config(&root, true, 0),
+    );
     let mut rx = manager.subscribe_updates();
 
     for ch_id in 900..980 {
@@ -1337,7 +1383,7 @@ async fn lagged_updates_resync_snapshot() {
     ));
     let resync = manager.get_download_updates(true);
     assert_eq!(resync.initial.unwrap().len(), 80);
-    let _ = fs::remove_dir_all(&root);
+    crate::remove_test_dir(&root);
 }
 
 #[tokio::test]
@@ -1348,7 +1394,7 @@ async fn saved_priority_and_rejected_batch_survive_next_publish() {
     save_download_queue(&cfg.queue_file, &[102, 101]).unwrap();
     let q = DownloadQueue::new(db, Arc::new(SourceRegistry::new()), cfg.clone());
     q.restore_and_resume_downloads().await.unwrap();
-    assert_eq!(q.status().queue[0].chapter_id, 102);
+    assert_eq!(q.status().queue.first().unwrap().chapter_id, 102);
     assert!(
         q.reorder(&[
             ChapterDownloadReorder {

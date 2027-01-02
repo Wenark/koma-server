@@ -740,7 +740,7 @@ mod tests {
         let search_json = format!("[{manga_json}]");
         let results = parse_search(&search_json, TRACKER_ID).unwrap();
         assert_eq!(results.len(), 1);
-        let item = &results[0];
+        let item = results.first().unwrap();
         assert_eq!(item.tracker_id, TRACKER_ID);
         assert_eq!(item.remote_id, 13);
         assert_eq!(item.title.as_ref(), "One Piece");

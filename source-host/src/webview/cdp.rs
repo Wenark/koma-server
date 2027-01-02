@@ -13,7 +13,7 @@ use super::{Result, WebViewError, string};
 type Reply = oneshot::Sender<Result<Value>>;
 
 enum Command {
-    Send(Value, Reply),
+    Send(serde_json::Map<String, Value>, Reply),
     Subscribe(String, Subscription),
 }
 
@@ -58,7 +58,7 @@ async fn websocket_url(endpoint: &str) -> Result<String> {
 }
 
 impl Cdp {
-    pub async fn connect(endpoint: &str, timeout: Duration) -> Result<Self> {
+    pub(crate) async fn connect(endpoint: &str, timeout: Duration) -> Result<Self> {
         let url = websocket_url(endpoint).await?;
         let (mut socket, _) = connect_async(url)
             .await
@@ -75,10 +75,10 @@ impl Cdp {
                         Some(Command::Subscribe(session,events)) => { sessions.insert(session,events); }
                         Some(Command::Send(mut payload,reply)) => {
                             id += 1;
-                            payload["id"] = json!(id);
+                            payload.insert("id".to_owned(),json!(id));
                             pending.retain(|_,sender: &mut Reply| !sender.is_closed());
                             pending.insert(id,reply);
-                            let message = Message::Text(payload.to_string().into());
+                            let message = Message::Text(Value::Object(payload).to_string().into());
                             if !matches!(tokio::time::timeout(timeout,socket.send(message)).await, Ok(Ok(()))) { break }
                         }
                     },
@@ -96,15 +96,15 @@ impl Cdp {
         Ok(Self { tx, timeout })
     }
 
-    pub async fn closed(&self) {
+    pub(crate) async fn closed(&self) {
         self.tx.closed().await;
     }
 
-    pub fn disconnected(&self) -> bool {
+    pub(crate) fn disconnected(&self) -> bool {
         self.tx.is_closed()
     }
 
-    pub async fn subscribe(
+    pub(crate) async fn subscribe(
         &self,
         session: String,
         target: Option<String>,
@@ -122,40 +122,35 @@ impl Cdp {
                     guard,
                 },
             ))
-            .await
-            .map_err(|_| WebViewError::Disconnected)?;
+            .await?;
         Ok(rx)
     }
 
-    pub async fn call(
+    pub(crate) async fn call(
         &self,
         session: Option<&str>,
         method: &'static str,
         params: Value,
     ) -> Result<Value> {
-        let mut cmd = json!({"method":method,"params":params});
+        let mut cmd = serde_json::Map::new();
+        cmd.insert("method".to_owned(), json!(method));
+        cmd.insert("params".to_owned(), params);
         if let Some(session) = session {
-            cmd["sessionId"] = json!(session);
+            cmd.insert("sessionId".to_owned(), json!(session));
         }
         let (tx, rx) = oneshot::channel();
         tokio::time::timeout(self.timeout, async {
-            self.tx
-                .send(Command::Send(cmd, tx))
-                .await
-                .map_err(|_| WebViewError::Disconnected)?;
-            rx.await.map_err(|_| WebViewError::Disconnected)?
+            self.tx.send(Command::Send(cmd, tx)).await?;
+            rx.await?
         })
         .await
-        .map_err(|_| WebViewError::Timeout(method))?
+        .or(Err(WebViewError::Timeout(method)))?
     }
 }
 
 fn hex4(bytes: &[u8]) -> Option<u16> {
-    if bytes.len() < 4 {
-        return None;
-    }
     let mut value = 0_u16;
-    for &byte in &bytes[..4] {
+    for &byte in bytes.get(..4)? {
         let digit = match byte {
             b'0'..=b'9' => byte - b'0',
             b'a'..=b'f' => byte - b'a' + 10,
@@ -173,8 +168,7 @@ fn sanitize_surrogates(text: &str) -> Option<String> {
     let mut in_string = false;
     let mut start = 0;
     let mut i = 0;
-    while i < bytes.len() {
-        let byte = bytes[i];
+    while let Some(&byte) = bytes.get(i) {
         if !in_string {
             if byte == b'"' {
                 in_string = true;
@@ -194,7 +188,7 @@ fn sanitize_surrogates(text: &str) -> Option<String> {
         if i + 1 >= bytes.len() {
             break;
         }
-        if bytes[i + 1] != b'u' {
+        if bytes.get(i + 1) != Some(&b'u') {
             i += 2;
             continue;
         }
@@ -248,28 +242,39 @@ fn route(
     pending: &mut HashMap<u64, Reply>,
     sessions: &mut HashMap<String, Subscription>,
 ) {
-    if let Some(id) = event["id"].as_u64() {
+    if let Some(id) = event.get("id").and_then(serde_json::Value::as_u64) {
         if let Some(reply) = pending.remove(&id) {
             let result = if let Some(error) = event.get("error") {
                 Err(WebViewError::Protocol(error.to_string()))
             } else {
-                Ok(event["result"].take())
+                Ok(event.get_mut("result").map_or(Value::Null, Value::take))
             };
-            let _ = reply.send(result);
+            drop(reply.send(result));
         }
-    } else if event["method"] == "Target.detachedFromTarget" {
-        if let Some(id) = event["params"]["sessionId"].as_str() {
+    } else if event.get("method").and_then(serde_json::Value::as_str)
+        == Some("Target.detachedFromTarget")
+    {
+        if let Some(id) = event
+            .pointer("/params/sessionId")
+            .and_then(serde_json::Value::as_str)
+        {
             sessions.remove(id);
         }
     } else {
         if matches!(
-            event["method"].as_str(),
+            event.get("method").and_then(serde_json::Value::as_str),
             Some("Target.targetDestroyed" | "Target.targetCrashed")
-        ) && let Some(target) = event["params"]["targetId"].as_str()
+        ) && let Some(target) = event
+            .pointer("/params/targetId")
+            .and_then(serde_json::Value::as_str)
         {
             sessions.retain(|_, sub| sub.target.as_deref() != Some(target));
         }
-        let id = event["sessionId"].as_str().unwrap_or_default().to_owned();
+        let id = event
+            .get("sessionId")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         let Some(sub) = sessions.get(&id) else { return };
         if super::events::terminal(&event, sub.guard.as_ref())
             || sub.events.try_send(event).is_err()
@@ -324,15 +329,15 @@ mod tests {
             r#""ok":"plain"}}"#,
         );
         let parsed = parse_message(raw).unwrap();
-        assert_eq!(parsed["params"]["a"], "\u{FFFD}");
-        assert_eq!(parsed["params"]["b"], "\u{FFFD}");
-        assert_eq!(parsed["params"]["pair"], "\u{1F600}");
-        assert_eq!(parsed["params"]["hhl"], "\u{FFFD}\u{1F600}");
-        assert_eq!(parsed["params"]["hh"], "\u{FFFD}\u{FFFD}");
-        assert_eq!(parsed["params"]["escaped"], r"\uD800");
-        assert_eq!(parsed["params"]["quote"], "\"x\u{FFFD}\"");
-        assert_eq!(parsed["params"]["utf8"], "日本語\u{FFFD}é");
-        assert_eq!(parsed["params"]["ok"], "plain");
+        assert_eq!(*parsed.pointer("/params/a").unwrap(), "\u{FFFD}");
+        assert_eq!(*parsed.pointer("/params/b").unwrap(), "\u{FFFD}");
+        assert_eq!(*parsed.pointer("/params/pair").unwrap(), "\u{1F600}");
+        assert_eq!(*parsed.pointer("/params/hhl").unwrap(), "\u{FFFD}\u{1F600}");
+        assert_eq!(*parsed.pointer("/params/hh").unwrap(), "\u{FFFD}\u{FFFD}");
+        assert_eq!(*parsed.pointer("/params/escaped").unwrap(), r"\uD800");
+        assert_eq!(*parsed.pointer("/params/quote").unwrap(), "\"x\u{FFFD}\"");
+        assert_eq!(*parsed.pointer("/params/utf8").unwrap(), "日本語\u{FFFD}é");
+        assert_eq!(*parsed.pointer("/params/ok").unwrap(), "plain");
 
         for invalid in [
             r#"{"a":"\u12"}"#,
