@@ -45,10 +45,12 @@ impl WebviewMutationRoot {
             if let Some(http) = ctx.data_opt::<Arc<HostHttp>>() {
                 http.clear_cookies()?;
             }
-            if let Some(path) = cache
-                && path.exists()
-            {
-                std::fs::remove_dir_all(path).map_err(|err| Error::new(err.to_string()))?;
+            if let Some(path) = cache {
+                match tokio::fs::remove_dir_all(path).await {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(Error::from(err)),
+                }
             }
         }
         Ok(ClearCookiesAndCachePayload {

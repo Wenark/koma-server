@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
@@ -64,9 +64,23 @@ impl SyncPrefsStore {
         })
     }
 
-    fn with_prefs<T>(&self, action: impl FnOnce(&mut SharedPrefs) -> T) -> T {
+    fn read_prefs<T>(&self, action: impl FnOnce(&SharedPrefs) -> T) -> T {
+        let guard = self.prefs.lock().unwrap_or_else(PoisonError::into_inner);
+        action(&guard)
+    }
+
+    fn update_prefs<T>(
+        &self,
+        action: impl FnOnce(&mut SharedPrefs) -> Result<(bool, T), Error>,
+    ) -> Result<T, Error> {
         let mut guard = self.prefs.lock().unwrap_or_else(PoisonError::into_inner);
-        action(&mut guard)
+        let mut next = guard.clone();
+        let (should_save, output) = action(&mut next)?;
+        if should_save {
+            Self::save_locked(&mut next)?;
+            *guard = next;
+        }
+        Ok(output)
     }
 
     fn save_locked(prefs: &mut SharedPrefs) -> Result<(), Error> {
@@ -74,15 +88,14 @@ impl SyncPrefsStore {
     }
 
     pub fn device_id(&self, user_id: i32) -> Result<String, Error> {
-        self.with_prefs(|prefs| {
+        self.update_prefs(|prefs| {
             let key = user_key(PREF_DEVICE_ID, user_id);
             if let Some(existing) = prefs.get(&key).filter(|value| !value.trim().is_empty()) {
-                return Ok(existing.to_owned());
+                return Ok((false, existing.to_owned()));
             }
             let generated = uuid::Uuid::new_v4().to_string();
             prefs.set(&key, generated.clone());
-            Self::save_locked(prefs)?;
-            Ok(generated)
+            Ok((true, generated))
         })
     }
 
@@ -93,7 +106,7 @@ impl SyncPrefsStore {
         api_key: &str,
     ) -> Result<bool, Error> {
         let fingerprint = endpoint_fingerprint(normalized_host, api_key);
-        self.with_prefs(|prefs| {
+        self.update_prefs(|prefs| {
             let fp_key = user_key(PREF_ENDPOINT_FINGERPRINT, user_id);
             let probed_key = user_key(PREF_V2_PROBED_HOST, user_id);
             let stored_fp = prefs.get(&fp_key).map(str::to_owned);
@@ -109,15 +122,14 @@ impl SyncPrefsStore {
             if changed {
                 reset_endpoint_state_locked(prefs, user_id);
             }
-            prefs.set(&fp_key, fingerprint);
-            Self::save_locked(prefs)?;
-            Ok(changed)
+            let dirty = changed | prefs.set(&fp_key, fingerprint);
+            Ok((dirty, changed))
         })
     }
 
     #[must_use]
     pub fn probed_protocol(&self, user_id: i32, normalized_host: &str) -> Option<ProbedProtocol> {
-        self.with_prefs(|prefs| {
+        self.read_prefs(|prefs| {
             let probed_host = prefs.get(&user_key(PREF_V2_PROBED_HOST, user_id))?;
             if normalize_stored_host(probed_host) != normalized_host {
                 return None;
@@ -140,7 +152,7 @@ impl SyncPrefsStore {
         normalized_host: &str,
         protocol: &ProbedProtocol,
     ) -> Result<(), Error> {
-        self.with_prefs(|prefs| {
+        self.update_prefs(|prefs| {
             prefs.set(
                 &user_key(PREF_V2_PROBED_HOST, user_id),
                 normalized_host.to_owned(),
@@ -156,7 +168,7 @@ impl SyncPrefsStore {
                     prefs.set(&user_key(PREF_V2_CAPABILITIES, user_id), json);
                 }
             }
-            Self::save_locked(prefs)
+            Ok((true, ()))
         })
     }
 
@@ -167,7 +179,7 @@ impl SyncPrefsStore {
 
     #[must_use]
     pub fn last_etag(&self, user_id: i32) -> String {
-        self.with_prefs(|prefs| {
+        self.read_prefs(|prefs| {
             prefs
                 .get(&user_key(PREF_ETAG, user_id))
                 .unwrap_or("")
@@ -192,7 +204,7 @@ impl SyncPrefsStore {
 
     #[must_use]
     pub fn full_sync_requested(&self, user_id: i32) -> bool {
-        self.with_prefs(|prefs| {
+        self.read_prefs(|prefs| {
             prefs
                 .get(&user_key(PREF_FULL_REQUESTED, user_id))
                 .is_some_and(|value| value.eq_ignore_ascii_case("true"))
@@ -201,7 +213,7 @@ impl SyncPrefsStore {
 
     #[must_use]
     pub fn sync_schema(&self, user_id: i32) -> i32 {
-        self.with_prefs(|prefs| {
+        self.read_prefs(|prefs| {
             prefs
                 .get(&user_key(PREF_SYNC_SCHEMA, user_id))
                 .and_then(|value| value.parse::<i32>().ok())
@@ -216,24 +228,24 @@ impl SyncPrefsStore {
     }
 
     pub fn set_last_scheduled_sync_ms(&self, user_id: i32, timestamp_ms: i64) -> Result<(), Error> {
-        self.with_prefs(|prefs| {
-            prefs.set(
+        self.update_prefs(|prefs| {
+            let dirty = prefs.set(
                 &user_key(PREF_LAST_SCHEDULED_SYNC, user_id),
                 timestamp_ms.to_string(),
             );
-            Self::save_locked(prefs)
+            Ok((dirty, ()))
         })
     }
 
     pub fn clear_last_scheduled_sync(&self, user_id: i32) -> Result<(), Error> {
-        self.with_prefs(|prefs| {
-            prefs.remove(&user_key(PREF_LAST_SCHEDULED_SYNC, user_id));
-            Self::save_locked(prefs)
+        self.update_prefs(|prefs| {
+            let dirty = prefs.remove(&user_key(PREF_LAST_SCHEDULED_SYNC, user_id));
+            Ok((dirty, ()))
         })
     }
 
     pub fn commit_v2_success(&self, user_id: i32, commit: &V2Commit<'_>) -> Result<(), Error> {
-        self.with_prefs(|prefs| {
+        self.update_prefs(|prefs| {
             prefs.set(&user_key(PREF_CURSOR, user_id), commit.cursor.to_string());
             prefs.set(
                 &user_key(PREF_FULL_REQUESTED, user_id),
@@ -246,10 +258,10 @@ impl SyncPrefsStore {
                 );
             }
             if !commit.sent_deleted_categories.is_empty() {
-                let mut pending = read_string_set_locked(
+                let mut pending = read_string_set_locked_checked(
                     prefs,
                     &user_key(PREF_PENDING_DELETED_CATEGORIES, user_id),
-                );
+                )?;
                 for uid in commit.sent_deleted_categories {
                     pending.remove(uid);
                 }
@@ -273,7 +285,7 @@ impl SyncPrefsStore {
                     SYNC_SCHEMA.to_string(),
                 );
             }
-            Self::save_locked(prefs)
+            Ok((true, ()))
         })
     }
 
@@ -285,7 +297,7 @@ impl SyncPrefsStore {
         pushed_at_secs: i64,
         mark_schema: bool,
     ) -> Result<(), Error> {
-        self.with_prefs(|prefs| {
+        self.update_prefs(|prefs| {
             if let Some(value) = etag.filter(|value| !value.is_empty()) {
                 prefs.set(&user_key(PREF_ETAG, user_id), value.to_owned());
             }
@@ -303,7 +315,7 @@ impl SyncPrefsStore {
                     SYNC_SCHEMA.to_string(),
                 );
             }
-            Self::save_locked(prefs)
+            Ok((true, ()))
         })
     }
 
@@ -311,23 +323,28 @@ impl SyncPrefsStore {
         if uid == 0 {
             return Ok(());
         }
-        self.with_prefs(|prefs| {
+        self.update_prefs(|prefs| {
             let key = user_key(PREF_PENDING_DELETED_CATEGORIES, user_id);
-            let mut set = read_string_set_locked(prefs, &key);
-            if set.insert(uid.to_string()) {
+            let mut set = read_string_set_locked_checked(prefs, &key)?;
+            let changed = set.insert(uid.to_string());
+            if changed {
                 write_string_set_locked(prefs, &key, &set)?;
-                Self::save_locked(prefs)?;
             }
-            Ok(())
+            Ok((changed, ()))
         })
     }
 
     #[must_use]
     pub fn pending_deleted_categories(&self, user_id: i32) -> Vec<String> {
-        self.with_prefs(|prefs| {
-            read_string_set_locked(prefs, &user_key(PREF_PENDING_DELETED_CATEGORIES, user_id))
-                .into_iter()
-                .collect()
+        self.read_prefs(|prefs| {
+            let key = user_key(PREF_PENDING_DELETED_CATEGORIES, user_id);
+            match read_string_set_locked_checked(prefs, &key) {
+                Ok(set) => set.into_iter().collect(),
+                Err(error) => {
+                    eprintln!("Warning: malformed SyncYomi state at {key}: {error}");
+                    Vec::new()
+                }
+            }
         })
     }
 
@@ -341,8 +358,8 @@ impl SyncPrefsStore {
         if removed_keys.is_empty() && added_keys.is_empty() {
             return Ok(());
         }
-        self.with_prefs(|prefs| {
-            let mut map = read_timed_chapters_locked(prefs, user_id);
+        self.update_prefs(|prefs| {
+            let mut map = read_timed_chapters_locked_checked(prefs, user_id)?;
             let mut changed = false;
             for key in removed_keys {
                 let entry = map.entry(key.clone()).or_insert(0);
@@ -358,23 +375,28 @@ impl SyncPrefsStore {
             }
             if changed {
                 write_timed_chapters_locked(prefs, user_id, &map)?;
-                Self::save_locked(prefs)?;
             }
-            Ok(())
+            Ok((changed, ()))
         })
     }
 
     #[must_use]
     pub fn pending_deleted_chapters(&self, user_id: i32) -> Vec<DeletionItem> {
-        self.with_prefs(|prefs| {
-            read_timed_chapters_locked(prefs, user_id)
+        self.read_prefs(|prefs| match read_timed_chapters_locked_checked(prefs, user_id) {
+            Ok(map) => map
                 .into_iter()
                 .map(|(key, at)| DeletionItem {
                     kind: "chapter".to_owned(),
                     key,
                     at,
                 })
-                .collect()
+                .collect(),
+            Err(error) => {
+                eprintln!(
+                    "Warning: malformed SyncYomi chapter deletion state for user {user_id}: {error}"
+                );
+                Vec::new()
+            }
         })
     }
 
@@ -382,8 +404,8 @@ impl SyncPrefsStore {
         if sent.is_empty() {
             return Ok(());
         }
-        self.with_prefs(|prefs| {
-            let mut map = read_timed_chapters_locked(prefs, user_id);
+        self.update_prefs(|prefs| {
+            let mut map = read_timed_chapters_locked_checked(prefs, user_id)?;
             let mut changed = false;
             for item in sent {
                 if let Some(&current_at) = map.get(&item.key)
@@ -395,9 +417,8 @@ impl SyncPrefsStore {
             }
             if changed {
                 write_timed_chapters_locked(prefs, user_id, &map)?;
-                Self::save_locked(prefs)?;
             }
-            Ok(())
+            Ok((changed, ()))
         })
     }
 
@@ -407,38 +428,45 @@ impl SyncPrefsStore {
         unlink_key: String,
         at_secs: i64,
     ) -> Result<(), Error> {
-        self.with_prefs(|prefs| {
+        self.update_prefs(|prefs| {
             let key = user_key(PREF_PENDING_DELETED_TRACKERS, user_id);
-            let mut map = read_timed_map_locked(prefs, &key);
+            let mut map = read_timed_map_locked_checked(prefs, &key)?;
             map.insert(unlink_key, at_secs);
             write_timed_map_locked(prefs, &key, &map)?;
-            Self::save_locked(prefs)
+            Ok((true, ()))
         })
     }
 
     pub fn cancel_tracker_unlink(&self, user_id: i32, unlink_key: &str) -> Result<(), Error> {
-        self.with_prefs(|prefs| {
+        self.update_prefs(|prefs| {
             let key = user_key(PREF_PENDING_DELETED_TRACKERS, user_id);
-            let mut map = read_timed_map_locked(prefs, &key);
-            if map.remove(unlink_key).is_some() {
+            let mut map = read_timed_map_locked_checked(prefs, &key)?;
+            let changed = map.remove(unlink_key).is_some();
+            if changed {
                 write_timed_map_locked(prefs, &key, &map)?;
-                Self::save_locked(prefs)?;
             }
-            Ok(())
+            Ok((changed, ()))
         })
     }
 
     #[must_use]
     pub fn pending_tracker_unlinks(&self, user_id: i32) -> Vec<DeletionItem> {
-        self.with_prefs(|prefs| {
-            read_timed_map_locked(prefs, &user_key(PREF_PENDING_DELETED_TRACKERS, user_id))
-                .into_iter()
-                .map(|(key, at)| DeletionItem {
-                    kind: "tracking".to_owned(),
-                    key,
-                    at,
-                })
-                .collect()
+        self.read_prefs(|prefs| {
+            let key = user_key(PREF_PENDING_DELETED_TRACKERS, user_id);
+            match read_timed_map_locked_checked(prefs, &key) {
+                Ok(map) => map
+                    .into_iter()
+                    .map(|(key, at)| DeletionItem {
+                        kind: "tracking".to_owned(),
+                        key,
+                        at,
+                    })
+                    .collect(),
+                Err(error) => {
+                    eprintln!("Warning: malformed SyncYomi state at {key}: {error}");
+                    Vec::new()
+                }
+            }
         })
     }
 
@@ -446,9 +474,9 @@ impl SyncPrefsStore {
         if sent.is_empty() {
             return Ok(());
         }
-        self.with_prefs(|prefs| {
+        self.update_prefs(|prefs| {
             let pref_key = user_key(PREF_PENDING_DELETED_TRACKERS, user_id);
-            let mut map = read_timed_map_locked(prefs, &pref_key);
+            let mut map = read_timed_map_locked_checked(prefs, &pref_key)?;
             let mut changed = false;
             for item in sent {
                 if let Some(&current_at) = map.get(&item.key)
@@ -460,25 +488,24 @@ impl SyncPrefsStore {
             }
             if changed {
                 write_timed_map_locked(prefs, &pref_key, &map)?;
-                Self::save_locked(prefs)?;
             }
-            Ok(())
+            Ok((changed, ()))
         })
     }
 
     pub fn remove_user(&self, user_id: i32) -> Result<(), Error> {
-        self.with_prefs(|prefs| {
+        self.update_prefs(|prefs| {
             reset_endpoint_state_locked(prefs, user_id);
             prefs.remove(&user_key(PREF_DEVICE_ID, user_id));
             prefs.remove(&user_key(PREF_LAST_SCHEDULED_SYNC, user_id));
             prefs.remove(&user_key(PREF_SYNC_SCHEMA, user_id));
             prefs.remove(&user_key(PREF_ENDPOINT_FINGERPRINT, user_id));
-            Self::save_locked(prefs)
+            Ok((true, ()))
         })
     }
 
     fn stored_i64(&self, prefix: &str, user_id: i32) -> i64 {
-        self.with_prefs(|prefs| {
+        self.read_prefs(|prefs| {
             prefs
                 .get(&user_key(prefix, user_id))
                 .and_then(|value| value.parse::<i64>().ok())
@@ -530,26 +557,31 @@ fn reset_endpoint_state_locked(prefs: &mut SharedPrefs, user_id: i32) {
     }
 }
 
-fn read_string_set_locked(prefs: &SharedPrefs, key: &str) -> BTreeSet<String> {
+fn read_string_set_locked_checked(
+    prefs: &SharedPrefs,
+    key: &str,
+) -> Result<BTreeSet<String>, Error> {
     let Some(raw) = prefs.get(key) else {
-        return BTreeSet::new();
+        return Ok(BTreeSet::new());
     };
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return BTreeSet::new();
+        return Ok(BTreeSet::new());
     }
-    if let Ok(items) = serde_json::from_str::<Vec<String>>(trimmed) {
-        return items
+    if trimmed.starts_with('[') {
+        let items = serde_json::from_str::<Vec<String>>(trimmed)
+            .map_err(|error| Error::Storage(format!("malformed string set in {key}: {error}")))?;
+        return Ok(items
             .into_iter()
             .filter(|item| !item.trim().is_empty())
-            .collect();
+            .collect());
     }
-    trimmed
+    Ok(trimmed
         .split([',', '\n'])
         .map(str::trim)
         .filter(|item| !item.is_empty())
         .map(str::to_owned)
-        .collect()
+        .collect())
 }
 
 fn write_string_set_locked(
@@ -566,24 +598,28 @@ fn write_string_set_locked(
     Ok(())
 }
 
-fn read_timed_map_locked(
+fn read_timed_map_locked_checked(
     prefs: &SharedPrefs,
     key: &str,
-) -> std::collections::BTreeMap<String, i64> {
+) -> Result<BTreeMap<String, i64>, Error> {
     let Some(raw) = prefs.get(key) else {
-        return std::collections::BTreeMap::new();
+        return Ok(BTreeMap::new());
     };
-    serde_json::from_str::<Vec<TimedDeletion>>(raw)
-        .unwrap_or_default()
+    if raw.trim().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let entries = serde_json::from_str::<Vec<TimedDeletion>>(raw)
+        .map_err(|error| Error::Storage(format!("malformed timed deletions in {key}: {error}")))?;
+    Ok(entries
         .into_iter()
         .map(|entry| (entry.key, entry.at))
-        .collect()
+        .collect())
 }
 
 fn write_timed_map_locked(
     prefs: &mut SharedPrefs,
     key: &str,
-    values: &std::collections::BTreeMap<String, i64>,
+    values: &BTreeMap<String, i64>,
 ) -> Result<(), Error> {
     if values.is_empty() {
         prefs.remove(key);
@@ -597,24 +633,25 @@ fn write_timed_map_locked(
     Ok(())
 }
 
-fn read_timed_chapters_locked(
+fn read_timed_chapters_locked_checked(
     prefs: &SharedPrefs,
     user_id: i32,
-) -> std::collections::BTreeMap<String, i64> {
-    let mut map = read_timed_map_locked(prefs, &user_key(PREF_PENDING_DELETED_CHAPTERS, user_id));
-    for legacy_key in read_string_set_locked(
+) -> Result<BTreeMap<String, i64>, Error> {
+    let mut map =
+        read_timed_map_locked_checked(prefs, &user_key(PREF_PENDING_DELETED_CHAPTERS, user_id))?;
+    for legacy_key in read_string_set_locked_checked(
         prefs,
         &user_key(PREF_PENDING_DELETED_CHAPTERS_LEGACY, user_id),
-    ) {
+    )? {
         map.entry(legacy_key).or_insert(0);
     }
-    map
+    Ok(map)
 }
 
 fn write_timed_chapters_locked(
     prefs: &mut SharedPrefs,
     user_id: i32,
-    values: &std::collections::BTreeMap<String, i64>,
+    values: &BTreeMap<String, i64>,
 ) -> Result<(), Error> {
     prefs.remove(&user_key(PREF_PENDING_DELETED_CHAPTERS_LEGACY, user_id));
     write_timed_map_locked(
@@ -622,4 +659,61 @@ fn write_timed_chapters_locked(
         &user_key(PREF_PENDING_DELETED_CHAPTERS, user_id),
         values,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_save_does_not_advance_in_memory_cursor_or_clear_pending_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("sync");
+        let path = parent.join("syncyomi.xml");
+        let store = SyncPrefsStore::open(path).unwrap();
+        store.remember_deleted_category(1, 42).unwrap();
+        assert_eq!(store.pending_deleted_categories(1), vec!["42".to_owned()]);
+        assert_eq!(store.sync_cursor(1), 0);
+
+        std::fs::remove_dir_all(&parent).unwrap();
+        std::fs::write(&parent, b"blocker").unwrap();
+
+        let err = store.commit_v2_success(
+            1,
+            &V2Commit {
+                cursor: 99,
+                full_requested: false,
+                full_sync_start_ms: None,
+                sent_deleted_categories: &["42".to_owned()],
+                now_ms: 1000,
+                pushed_at_secs: 1,
+                mark_schema: true,
+            },
+        );
+        assert!(err.is_err());
+        assert_eq!(store.sync_cursor(1), 0);
+        assert_eq!(store.pending_deleted_categories(1), vec!["42".to_owned()]);
+    }
+
+    #[test]
+    fn malformed_deletion_state_errors_and_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("syncyomi.xml");
+        let mut raw = SharedPrefs::open(path.clone()).unwrap();
+        raw.set(
+            &user_key(PREF_PENDING_DELETED_TRACKERS, 1),
+            "{corrupt".to_owned(),
+        );
+        raw.save().unwrap();
+
+        let store = SyncPrefsStore::open(path.clone()).unwrap();
+        let err = store.remember_tracker_unlink(1, "new-key".to_owned(), 100);
+        assert!(matches!(err, Err(Error::Storage(_))));
+
+        let reloaded = SharedPrefs::open(path).unwrap();
+        assert_eq!(
+            reloaded.get(&user_key(PREF_PENDING_DELETED_TRACKERS, 1)),
+            Some("{corrupt")
+        );
+    }
 }

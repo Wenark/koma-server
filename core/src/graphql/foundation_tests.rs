@@ -446,10 +446,7 @@ impl ContextProbeQuery {
         let _ = require_user_id(ctx)?;
         let _ = db_connection(ctx).await?;
         let loader = loader::<CategoryByIdLoader>(ctx)?;
-        let record = loader
-            .load_one(id)
-            .await
-            .map_err(|err| async_graphql::Error::new(err.to_string()))?;
+        let record = loader.load_one(id).await?;
         Ok(record.map(|item| item.name))
     }
 

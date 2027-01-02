@@ -297,16 +297,15 @@ pub fn authenticate_request(username: &str, password: &str) -> HttpRequest {
 }
 
 pub fn parse_list_item(body: &str) -> TrackResult<MUListItem> {
-    serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))
+    serde_json::from_str(body).map_err(TrackError::from)
 }
 
 pub fn parse_rating(body: &str) -> TrackResult<MURating> {
-    serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))
+    serde_json::from_str(body).map_err(TrackError::from)
 }
 
 pub fn parse_search(body: &str, tracker_id: i32) -> TrackResult<Vec<TrackSearch>> {
-    let result: MUSearchResult =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let result: MUSearchResult = serde_json::from_str(body)?;
     Ok(result
         .results
         .into_iter()
@@ -315,8 +314,7 @@ pub fn parse_search(body: &str, tracker_id: i32) -> TrackResult<Vec<TrackSearch>
 }
 
 pub fn parse_login_response(body: &str) -> TrackResult<MUContext> {
-    let response: MULoginResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let response: MULoginResponse = serde_json::from_str(body)?;
     Ok(response.context)
 }
 
@@ -562,7 +560,7 @@ impl Tracker for MangaUpdates {
             .execute_success(&authenticate_request(username, password))
             .await?;
         let context = parse_login_response(&body)?;
-        self.save_credentials(user_id, &context.uid.to_string(), &context.session_token);
+        self.try_save_credentials(user_id, &context.uid.to_string(), &context.session_token)?;
         Ok(())
     }
 }

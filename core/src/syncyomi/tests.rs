@@ -501,8 +501,10 @@ mod runtime_checks {
                 trackers,
                 Arc::clone(&prefs),
                 &scope,
-                Duration::from_millis(5),
-                Duration::from_secs(3600),
+                crate::syncyomi::runtime::SyncTiming {
+                    retry_base_delay: Duration::from_millis(5),
+                    full_sync_interval: Duration::from_secs(3600),
+                },
             );
             Self {
                 _dir: dir,
@@ -579,7 +581,8 @@ mod runtime_checks {
 
     #[tokio::test]
     async fn v2_multipart_missing_echo_falls_back_to_single_request() {
-        let seen_parts = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        type Uploads = Arc<Mutex<Vec<(Option<String>, Vec<String>)>>>;
+        let seen_parts = Uploads::default();
         let router =
             Router::new()
                 .route(
@@ -595,10 +598,18 @@ mod runtime_checks {
                 .route(
                     "/api/sync/v2/merge",
                     post(
-                        |State(parts): State<Arc<Mutex<Vec<Option<String>>>>>,
-                         headers: HeaderMap| async move {
+                        |State(parts): State<Uploads>,
+                         headers: HeaderMap,
+                         body: axum::body::Bytes| async move {
                             let part = header_val(&headers, "x-sync-part");
-                            parts.lock().unwrap().push(part.clone());
+                            let backup = crate::backup::decode(&body).unwrap();
+                            let mut urls: Vec<_> = backup
+                                .backup_manga
+                                .into_iter()
+                                .filter_map(|m| m.url)
+                                .collect();
+                            urls.sort();
+                            parts.lock().unwrap().push((part.clone(), urls));
                             let cursor = if part.is_some() { "10" } else { "42" };
                             reply(
                                 StatusCode::OK,
@@ -615,6 +626,18 @@ mod runtime_checks {
         let harness = Harness::new().await;
         harness.configure_user(1, &host, "mp-key").await;
 
+        let conn = harness.db.connection();
+        for id in [1, 4] {
+            conn.execute(
+                "INSERT INTO manga (id, url, title, source) VALUES (?1, ?2, 'Title', 0)",
+                (id, format!("/m{id}")),
+            )
+            .await
+            .unwrap();
+            crate::library::add_manga_to_library(&conn, 1, id)
+                .await
+                .unwrap();
+        }
         harness.runtime.ensure_sync(1).await;
 
         let status = harness.runtime.sync_states().last_sync_state(1).unwrap();
@@ -622,7 +645,10 @@ mod runtime_checks {
         assert_eq!(harness.prefs.sync_cursor(1), 42);
         assert_eq!(
             *seen_parts.lock().unwrap(),
-            vec![Some("0/2".to_owned()), None]
+            vec![
+                (Some("0/2".to_owned()), vec!["/m1".to_owned()]),
+                (None, vec!["/m1".to_owned(), "/m4".to_owned()])
+            ]
         );
 
         harness.shutdown().await;

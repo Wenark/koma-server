@@ -252,10 +252,10 @@ pub async fn chapters(
     if chapter_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = (2..chapter_ids.len() + 2)
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let mut placeholders = String::from("?2");
+    for index in 3..chapter_ids.len() + 2 {
+        let _ = write!(placeholders, ", ?{index}");
+    }
     let sql = format!("{SELECT_CHAPTERS}\nWHERE c.id IN ({placeholders})");
     let mut params: Vec<i64> = Vec::with_capacity(chapter_ids.len() + 1);
     params.push(user_id);
@@ -305,7 +305,10 @@ fn narrow_i32(value: i64) -> Result<i32, turso::Error> {
         .map_err(|_| turso::Error::ConversionFailure(format!("integer out of range: {value}")))
 }
 
-#[expect(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "stored SQLite REAL values are read back at Kotlin Float precision"
+)]
 const fn narrow_f32(value: f64) -> f32 {
     value as f32
 }

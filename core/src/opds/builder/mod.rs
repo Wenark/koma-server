@@ -246,15 +246,15 @@ async fn sync_result(session: &Session, chapter_id: i32) -> OpdsResult<Option<Sy
         .await?)
 }
 
-async fn prepare_sync(
+async fn prepare_sync<'a>(
     session: &Session,
-    chapters: &[OpdsChapterListAcqEntry],
+    chapters: impl Iterator<Item = &'a OpdsChapterListAcqEntry> + Clone,
 ) -> OpdsResult<(bool, HashMap<i32, SyncResult>)> {
     if !session.settings.skip_metadata {
         return Ok((false, HashMap::new()));
     }
-    prefetch::prefetch_page_counts(&session.deps, chapters);
-    let ids: Vec<i32> = chapters.iter().map(|chapter| chapter.id).collect();
+    prefetch::prefetch_page_counts(&session.deps, chapters.clone());
+    let ids: Vec<i32> = chapters.map(|chapter| chapter.id).collect();
     Ok((true, sync_results(session, &ids).await?))
 }
 
@@ -286,13 +286,7 @@ async fn push_update_entries(
     builder: &mut FeedBuilder<'_>,
     items: &[OpdsMangaChapterAcqEntry],
 ) -> OpdsResult<()> {
-    let (skip, sync) = if session.settings.skip_metadata {
-        let chapters: Vec<OpdsChapterListAcqEntry> =
-            items.iter().map(|item| item.chapter.clone()).collect();
-        prepare_sync(session, &chapters).await?
-    } else {
-        (false, HashMap::new())
-    };
+    let (skip, sync) = prepare_sync(session, items.iter().map(|item| &item.chapter)).await?;
     let ctx = session.entry_ctx();
     for item in items {
         builder.entries.push(chapter_list_entry(
@@ -882,6 +876,21 @@ pub async fn explore_source_feed(
     render(&builder.build(per_page)?)
 }
 
+fn chapter_sort_name(sort: Option<&str>, column: &str, descending: bool) -> String {
+    sort.map_or_else(
+        || {
+            let prefix = if column == "c.source_order" {
+                "number"
+            } else {
+                "date"
+            };
+            let suffix = if descending { "desc" } else { "asc" };
+            format!("{prefix}_{suffix}")
+        },
+        str::to_owned,
+    )
+}
+
 fn chapter_sort(session: &Session, sort: Option<&str>) -> (&'static str, bool) {
     match sort.map(str::to_lowercase).as_deref() {
         Some("asc" | "number_asc") => ("c.source_order", false),
@@ -948,18 +957,7 @@ pub async fn series_chapters_feed(
                 .await?;
     }
 
-    let actual_sort = sort.map_or_else(
-        || {
-            let prefix = if column == "c.source_order" {
-                "number"
-            } else {
-                "date"
-            };
-            let suffix = if descending { "desc" } else { "asc" };
-            format!("{prefix}_{suffix}")
-        },
-        str::to_owned,
-    );
+    let actual_sort = chapter_sort_name(sort, column, descending);
     let filter_counts =
         chapter::get_chapter_filter_counts(&session.conn, user_id, manga_id).await?;
     let title = tr_args(
@@ -987,7 +985,7 @@ pub async fn series_chapters_feed(
         &current_filter,
         &filter_counts,
     )?;
-    let (skip, sync) = prepare_sync(session, &chapters).await?;
+    let (skip, sync) = prepare_sync(session, chapters.iter()).await?;
     let ctx = session.entry_ctx();
     for chapter in &chapters {
         builder.entries.push(chapter_list_entry(

@@ -202,7 +202,7 @@ fn user_settings_encode_matches_kotlin() {
             "duration" => setting("syncInterval"),
             "enum" => setting("opdsChapterSortOrder"),
             "double" => setting("koreaderSyncPercentageTolerance"),
-            _ => unreachable!(),
+            other => panic!("unexpected fixture kind: {other}"),
         };
         assert_eq!(
             settings::encode(setting, &value).unwrap(),
@@ -224,7 +224,7 @@ fn user_settings_decode_matches_kotlin() {
             "enum" => setting("opdsChapterSortOrder"),
             "double" => setting("koreaderSyncPercentageTolerance"),
             "map" => setting("serveConversions"),
-            _ => unreachable!(),
+            other => panic!("unexpected fixture kind: {other}"),
         };
         let value = settings::decode(setting, &encoded[name]).unwrap();
         let rendered = match kind_name {
@@ -584,6 +584,19 @@ async fn apply_kotlin_rendered_backfill_file() {
 }
 
 #[tokio::test]
+async fn apply_malformed_backfill_errors_and_preserves_file() {
+    let (conn, dir) = fresh("backfill-corrupt").await;
+    let file = dir.join(backfill::USER_SETTINGS_BACKFILL_FILENAME);
+    std::fs::write(&file, "{not valid json").unwrap();
+    assert!(
+        backfill::apply_user_settings_backfill_file(&dir, &conn)
+            .await
+            .is_err()
+    );
+    assert!(file.exists());
+}
+
+#[tokio::test]
 async fn global_meta_modify_and_read() {
     let (conn, _dir) = fresh("meta").await;
     seed_user(&conn, 2, "u2", 0).await;
@@ -854,6 +867,8 @@ async fn simple_login_checks_the_session_username() {
     let cfg = config(&dir);
     cfg.set("authMode", &json!("SIMPLE_LOGIN")).unwrap();
     cfg.set("authUsername", &json!("bob")).unwrap();
+    assert!(!jwt::session_valid(&cfg, Some("bob")));
+    cfg.set("authPassword", &json!("secret")).unwrap();
     assert_eq!(
         jwt::get_user_from_context(&conn, &cfg, SECRET, None, None, None, Some("bob")).await,
         UserType::admin(1)
@@ -1453,7 +1468,9 @@ async fn settings_update_all_applies_valid_values_only() {
     let (conn, dir) = fresh("settings-update").await;
     let _ = conn;
     let cfg = config(&dir);
+    cfg.set("electronPath", &json!("/local")).unwrap();
     let values = BTreeMap::from([
+        ("electronPath".to_owned(), json!("/remote")),
         ("port".to_owned(), json!(5000)),
         ("ip".to_owned(), json!("999.1.1.1")),
         ("downloadsPath".to_owned(), json!("/definitely/not/here")),
@@ -1463,6 +1480,9 @@ async fn settings_update_all_applies_valid_values_only() {
     assert_eq!(cfg.get_json("port"), Some(json!(5000)));
     assert_eq!(cfg.get_json("ip"), Some(json!("0.0.0.0")));
     assert_eq!(cfg.get_json("downloadsPath"), Some(json!("")));
+    assert_eq!(cfg.get_json("electronPath"), Some(json!("/local")));
+    cfg.reset().unwrap();
+    assert_eq!(cfg.get_json("electronPath"), Some(json!("/local")));
 }
 
 #[tokio::test]

@@ -1399,6 +1399,33 @@ mod tests {
         view.clear_profile().await.unwrap();
     }
 
+    #[tokio::test]
+    async fn guest_http_import_rejects_private_targets() {
+        use wasmtime::AsContextMut;
+        let mut store = wasmtime::Store::new(
+            &wasmtime::Engine::default(),
+            super::State {
+                wasi: wasmtime_wasi::WasiCtxBuilder::new().build(),
+                table: wasmtime::component::ResourceTable::new(),
+                sessions: Vec::new(),
+                webview: Arc::new(super::UnsupportedWebView {}),
+                http: Arc::new(HostHttp::new("test").unwrap()),
+                limits: wasmtime::StoreLimits::default(),
+            },
+        );
+        let request = super::wit_http::Request {
+            method: "GET".to_owned(),
+            url: "http://169.254.169.254/".to_owned(),
+            headers: Vec::new(),
+            body: None,
+        };
+        let error = super::send_http(store.as_context_mut(), request)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.contains("private address"), "{error}");
+    }
+
     struct SlowHttp(wasmtime::Engine);
 
     #[async_trait::async_trait]

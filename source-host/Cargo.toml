@@ -27,7 +27,7 @@ suwayomi-source-api = { workspace = true }
 tar = "0.4.46"
 tempfile = "3"
 tokio = { workspace = true, features = ["fs", "net", "process", "io-util", "macros", "sync", "rt", "time"] }
-tokio-util = { workspace = true, features = ["rt"] }
+tokio-util = { workspace = true }
 turso = { workspace = true }
 url = { workspace = true }
 wasmtime = { version = "51.0.2", default-features = false, features = ["async", "cache", "component-model", "cranelift", "pooling-allocator", "runtime", "std"] }

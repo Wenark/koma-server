@@ -368,7 +368,10 @@ async fn webview_simple_login_accepts_authenticated_page() {
     let deps = rest_deps(
         &temp_root("simple-get"),
         Some("SIMPLE_LOGIN"),
-        &[("authUsername", json!("reader"))],
+        &[
+            ("authUsername", json!("reader")),
+            ("authPassword", json!("secret")),
+        ],
         &[],
     )
     .await;
@@ -378,6 +381,7 @@ async fn webview_simple_login_accepts_authenticated_page() {
         jwt_secret: Arc::clone(&deps.jwt_secret),
         localization: Arc::clone(&deps.localization),
         sessions: Arc::default(),
+        throttle: Arc::default(),
         web_root: Arc::default(),
     };
     let session = Session::load(Arc::clone(&server.sessions), None);
@@ -403,6 +407,7 @@ async fn webview_ws_checks_browser_origin() {
         jwt_secret: Arc::clone(&deps.jwt_secret),
         localization: Arc::clone(&deps.localization),
         sessions: Arc::default(),
+        throttle: Arc::default(),
         web_root: Arc::default(),
     };
     let addr = serve(wrap(rest_router(deps), server)).await;
@@ -470,6 +475,7 @@ async fn webview_ws_authenticates_ui_simple_and_basic_login() {
             jwt_secret: Arc::clone(&deps.jwt_secret),
             localization: Arc::clone(&deps.localization),
             sessions: Arc::default(),
+            throttle: Arc::default(),
             web_root: Arc::default(),
         };
         let addr = serve(wrap(rest_router(deps), server.clone())).await;

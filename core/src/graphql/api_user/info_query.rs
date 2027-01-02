@@ -7,7 +7,7 @@ use crate::graphql::directives::RequireAuth;
 use crate::graphql::long_as_string::LongString;
 use crate::graphql::types::{AboutWebUI, WebUIUpdateCheck, WebUIUpdateStatus};
 
-use super::info_webui::{gql_about, gql_status, web_ui, web_ui_error};
+use super::info_webui::{gql_about, gql_status, web_ui};
 
 pub const SERVER_NAME: &str = "Koma-Server";
 pub const SERVER_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
@@ -145,11 +145,9 @@ impl ServerUpdateSource {
             .header(USER_AGENT, "koma-server")
             .send()
             .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|err| Error::new(err.to_string()))?
+            .and_then(reqwest::Response::error_for_status)?
             .text()
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            .await?;
         parse_release(channel, &body)
     }
 }
@@ -167,8 +165,7 @@ pub(super) fn combine_channel_results(
 }
 
 pub fn parse_release(channel: &str, body: &str) -> Result<CheckForServerUpdatesPayload> {
-    let json: serde_json::Value =
-        serde_json::from_str(body).map_err(|err| Error::new(err.to_string()))?;
+    let json: serde_json::Value = serde_json::from_str(body)?;
     let release = match &json {
         serde_json::Value::Array(items) => items.first().unwrap_or(&serde_json::Value::Null),
         other => other,
@@ -210,23 +207,14 @@ impl InfoQueryRoot {
     #[graphql(name = "aboutWebUI", guard = "RequireAuth", directive = RequireAuth::apply())]
     async fn about_web_ui(&self, ctx: &Context<'_>) -> Result<AboutWebUI> {
         let manager = web_ui(ctx)?;
-        std::future::ready(
-            manager
-                .about()
-                .map(gql_about)
-                .map_err(|err| web_ui_error(&err)),
-        )
-        .await
+        std::future::ready(manager.about().map(gql_about).map_err(Error::from)).await
     }
 
     #[graphql(name = "checkForWebUIUpdate", guard = "RequireAuth", directive = RequireAuth::apply())]
     async fn check_for_web_ui_update(&self, ctx: &Context<'_>) -> Result<WebUIUpdateCheck> {
         let manager = web_ui(ctx)?;
         let flavor = manager.flavor();
-        let (tag, update_available) = manager
-            .is_update_available(flavor, true)
-            .await
-            .map_err(|err| web_ui_error(&err))?;
+        let (tag, update_available) = manager.is_update_available(flavor, true).await?;
         Ok(WebUIUpdateCheck {
             channel: manager.channel().into(),
             tag,

@@ -14,6 +14,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use suwayomi_config::ServerConfig;
 
 use super::http_pool::{solver_http_client, tuned_client};
+use super::net_guard::{self, NetGuard};
 
 const ERROR_CODES: [u16; 2] = [403, 503];
 const SERVER_CHECK: [&str; 2] = ["cloudflare-nginx", "cloudflare"];
@@ -191,6 +192,7 @@ struct FlareSolverSolutionCookie {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FlareSolverSolution {
+    url: Option<String>,
     status: u16,
     #[serde(default)]
     response: Option<String>,
@@ -223,6 +225,7 @@ struct OriginRequest {
 }
 
 pub struct HostHttp {
+    pub(crate) guard: NetGuard,
     client: reqwest::Client,
     cookie_jar: Arc<Store>,
     default_agent: String,
@@ -250,7 +253,11 @@ impl HostHttp {
         cookie_store_path: Option<std::path::PathBuf>,
     ) -> Result<Self, SourceError> {
         let cookie_jar = Arc::new(Store::load(cookie_store_path)?);
+        let guard = NetGuard::new(config.as_deref());
         let client = tuned_client()
+            .no_proxy()
+            .dns_resolver(Arc::new(guard.clone()))
+            .redirect(guard.redirect_policy())
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
             .user_agent(user_agent)
@@ -259,6 +266,7 @@ impl HostHttp {
             .map_err(|error| SourceError::Other(error.to_string()))?;
         Ok(Self {
             client,
+            guard,
             cookie_jar,
             default_agent: user_agent.to_owned(),
             config,
@@ -275,6 +283,9 @@ impl HostHttp {
         let parsed = url::Url::parse(&url).map_err(|_| SourceError::Io {
             host_unreachable: false,
         })?;
+        self.guard
+            .check(&parsed)
+            .map_err(|error| SourceError::Other(error.to_string()))?;
         let agent = parsed
             .host_str()
             .and_then(|host| self.cookie_jar.agent(host));
@@ -306,6 +317,9 @@ impl HostHttp {
     }
 
     async fn send_raw(&self, request: reqwest::Request) -> Result<Response, SourceError> {
+        self.guard
+            .check(request.url())
+            .map_err(|error| SourceError::Other(error.to_string()))?;
         let response = self
             .client
             .execute(request)
@@ -449,6 +463,10 @@ impl HostHttp {
         tx: watch::Sender<InflightOutcome>,
         guard: InflightGuard<'_>,
     ) -> Result<Response, SourceError> {
+        self.guard
+            .check_resolved(request.request.url())
+            .await
+            .map_err(|error| SourceError::Other(error.to_string()))?;
         let flare = match self.call_flaresolverr(request, host, settings).await {
             Ok(flare) => flare,
             Err(error) => {
@@ -463,6 +481,14 @@ impl HostHttp {
                 SourceError::Other(format!("Cloudflare solver reported failure for {host}"));
             let _ = tx.send(InflightOutcome::Failed(error.clone()));
             return Err(error);
+        }
+        if let Some(target) = &flare.solution.url {
+            let url =
+                url::Url::parse(target).map_err(|error| SourceError::Other(error.to_string()))?;
+            self.guard
+                .check_resolved(&url)
+                .await
+                .map_err(|error| SourceError::Other(error.to_string()))?;
         }
         let byparr_page = flare.message == "Success" && !flare.solution.has_clearance();
         if byparr_page && request.request.method() != reqwest::Method::GET {
@@ -537,7 +563,7 @@ impl HostHttp {
                 "request.{}",
                 request.request.method().as_str().to_ascii_lowercase()
             ),
-            url: request.url.clone(),
+            url: request.request.url().to_string(),
             max_timeout: Some(max_timeout_ms),
             session,
             session_ttl_minutes,
@@ -670,6 +696,13 @@ fn is_cloudflare_challenge(response: &Response) -> bool {
 }
 
 fn request_error(error: &reqwest::Error) -> SourceError {
+    let mut cause = std::error::Error::source(error);
+    while let Some(inner) = cause {
+        if let Some(denied) = inner.downcast_ref::<net_guard::Error>() {
+            return SourceError::Other(denied.to_string());
+        }
+        cause = inner.source();
+    }
     SourceError::Io {
         host_unreachable: error.is_connect(),
     }
@@ -877,6 +910,7 @@ mod tests {
     #[derive(Clone, Copy)]
     enum SolverMode {
         Solve,
+        PrivateRedirect,
         NotDetected,
         Byparr,
         Empty,
@@ -931,6 +965,10 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         match state.mode {
+            SolverMode::PrivateRedirect => Json(json!({
+                "status": "ok", "message":"Success",
+                "solution": {"url":"http://10.1.2.3/", "status":200, "response":"private"}
+            })),
             SolverMode::Solve => Json(json!({
                 "status": "ok",
                 "message": "Challenge solved!",
@@ -995,7 +1033,43 @@ mod tests {
     fn temp_config() -> (Arc<ServerConfig>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("host-http-cf-{}", uuid::Uuid::new_v4()));
         let config = Arc::new(ServerConfig::open(&dir, HashMap::new()).unwrap());
+        config
+            .set("extensionPrivateHosts", &json!(["127.0.0.1"]))
+            .unwrap();
         (config, dir)
+    }
+
+    #[tokio::test]
+    async fn solver_with_socks_cannot_return_private_redirects() {
+        let (base_url, state) =
+            start_mock_server(SolverMode::PrivateRedirect, Duration::ZERO).await;
+        let (config, dir) = temp_config();
+        config.set("flareSolverrEnabled", &json!(true)).unwrap();
+        config.set("flareSolverrUrl", &json!(base_url)).unwrap();
+        config.set("socksProxyEnabled", &json!(true)).unwrap();
+        config
+            .set("socksProxyHost", &json!("proxy.example"))
+            .unwrap();
+        config.set("socksProxyPort", &json!("1080")).unwrap();
+        let http = HostHttp::with_config("test", Some(config)).unwrap();
+        let err = http
+            .send(Request::get("http://10.1.2.3/"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SourceError::Other(message) if message.contains("private address")));
+        assert_eq!(state.solver_calls.load(Ordering::SeqCst), 0);
+        let err = http
+            .send(Request::get(format!("{base_url}/protected")))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SourceError::Other(message) if message.contains("private address 10.1.2.3"))
+        );
+        assert_eq!(state.solver_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            state.last_solver_body.lock().unwrap().as_ref().unwrap()["proxy"]["url"].is_string()
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

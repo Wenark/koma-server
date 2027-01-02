@@ -55,9 +55,7 @@ impl UserSettingsMutationRoot {
         }
         for (name, value) in &values {
             if let Some(setting) = settings::get(name) {
-                settings::set(&conn, i64::from(user_id), setting, value)
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                settings::set(&conn, i64::from(user_id), setting, value).await?;
             }
         }
         if let Some(sync) = ctx.data_opt::<std::sync::Arc<crate::syncyomi::SyncRuntime>>() {
@@ -78,9 +76,7 @@ impl UserSettingsMutationRoot {
     ) -> Result<ResetUserSettingsPayload> {
         let user_id = require_user_id(ctx)?;
         let conn = db_connection(ctx).await?;
-        settings::reset_all(&conn, i64::from(user_id))
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        settings::reset_all(&conn, i64::from(user_id)).await?;
         if let Some(sync) = ctx.data_opt::<std::sync::Arc<crate::syncyomi::SyncRuntime>>() {
             sync.notify_user_settings_changed(user_id);
         }

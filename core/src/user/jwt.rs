@@ -470,6 +470,14 @@ pub fn token_from_request(
     }
 }
 
+pub(crate) fn session_valid(config: &ServerConfig, user: Option<&str>) -> bool {
+    user.is_some_and(|user| {
+        !user.is_empty()
+            && config.with_str("authUsername", |expected| expected == user) == Some(true)
+            && config.with_str("authPassword", |expected| !expected.is_empty()) == Some(true)
+    })
+}
+
 pub async fn get_user_from_context(
     conn: &Connection,
     config: &ServerConfig,
@@ -482,8 +490,7 @@ pub async fn get_user_from_context(
     match auth_mode(config) {
         AuthMode::None | AuthMode::BasicAuth => UserType::admin(1),
         AuthMode::SimpleLogin => {
-            let auth_username = config_string(config, "authUsername").unwrap_or_default();
-            if session_logged_in.is_some_and(|username| username == auth_username) {
+            if session_valid(config, session_logged_in) {
                 UserType::admin(1)
             } else {
                 UserType::Visitor

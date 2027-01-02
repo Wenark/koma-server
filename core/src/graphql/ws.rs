@@ -21,6 +21,7 @@ use super::context::{GraphQLContext, attach_request_data};
 use super::errors::HttpErrors;
 use super::http::{GraphQLState, convert_user_type};
 use crate::db;
+use crate::server::LoginGuard;
 use crate::user::jwt::{get_user_from_token, token_from_request};
 
 pub const PROTOCOL_GRAPHQL_TRANSPORT_WS: &str = "graphql-transport-ws";
@@ -132,6 +133,7 @@ struct SessionContext<Q, M, S> {
     state: GraphQLState<Q, M, S>,
     protocol: WsProtocol,
     user: UserType,
+    guard: Option<LoginGuard>,
     tx: mpsc::Sender<OutboundEvent>,
     operations: OperationMap,
     next_generation: u64,
@@ -197,19 +199,20 @@ pub fn negotiate_protocol(headers: &HeaderMap) -> WsProtocol {
 
 pub fn handle_ws_upgrade<Q, M, S>(
     upgrade: WebSocketUpgrade,
-    headers: HeaderMap,
+    headers: &HeaderMap,
     state: GraphQLState<Q, M, S>,
     user: UserType,
+    guard: Option<LoginGuard>,
 ) -> Response
 where
     Q: ObjectType + 'static,
     M: ObjectType + 'static,
     S: SubscriptionType + 'static,
 {
-    let protocol = negotiate_protocol(&headers);
+    let protocol = negotiate_protocol(headers);
     upgrade
         .protocols([PROTOCOL_GRAPHQL_TRANSPORT_WS, PROTOCOL_GRAPHQL_WS])
-        .on_upgrade(move |socket| run_ws_session(socket, headers, state, protocol, user))
+        .on_upgrade(move |socket| run_ws_session(socket, state, protocol, user, guard))
 }
 
 fn spawn_writer(
@@ -238,10 +241,10 @@ fn spawn_writer(
 
 pub(crate) async fn run_ws_session<Q, M, S>(
     socket: WebSocket,
-    _headers: HeaderMap,
     state: GraphQLState<Q, M, S>,
     protocol: WsProtocol,
     user: UserType,
+    guard: Option<LoginGuard>,
 ) where
     Q: ObjectType + 'static,
     M: ObjectType + 'static,
@@ -257,6 +260,7 @@ pub(crate) async fn run_ws_session<Q, M, S>(
             state,
             protocol,
             user: initial_user,
+            guard,
             tx,
             operations: Arc::new(StdMutex::new(HashMap::new())),
             next_generation: 0,
@@ -283,7 +287,7 @@ pub(crate) async fn run_ws_session<Q, M, S>(
                     .await;
                     break;
                 }
-                _ = &mut writer.0 => break,
+                _ = &mut writer.0 => return,
                 _ = idle_check.tick() => {
                     if last_activity.elapsed() >= IDLE_PONG_TIMEOUT {
                         break;
@@ -331,7 +335,7 @@ where
             false
         }
         "pong" => false,
-        "subscribe" | "start" => handle_subscribe(session, msg),
+        "subscribe" | "start" => handle_subscribe(session, msg).await,
         "connection_terminate" => true,
         _ => {
             if let Some(id) = msg.id.as_deref() {
@@ -390,7 +394,57 @@ async fn handle_connection_init<Q, M, S>(
     }
 }
 
-fn handle_subscribe<Q, M, S>(session: &mut SessionContext<Q, M, S>, msg: ClientMessage) -> bool
+async fn run_operation<Q, M, S>(
+    schema: async_graphql::Schema<Q, M, S>,
+    request: Request,
+    tx: mpsc::Sender<OutboundEvent>,
+    data_type: &'static str,
+    op_id: String,
+    operations: Arc<StdMutex<HashMap<String, (u64, AbortHandle)>>>,
+    generation: u64,
+) where
+    Q: ObjectType + 'static,
+    M: ObjectType + 'static,
+    S: SubscriptionType + 'static,
+{
+    let _cleanup = OpCleanupGuard {
+        operations,
+        id: op_id.clone(),
+        generation,
+    };
+    let mut stream = schema.execute_stream(request);
+    while let Some(response) = stream.next().await {
+        let encoded = if response.errors.is_empty() {
+            serde_json::to_string(&NextFrame {
+                kind: data_type,
+                id: &op_id,
+                payload: &response,
+            })
+        } else {
+            serde_json::to_string(&ErrorFrame {
+                kind: "error",
+                id: &op_id,
+                payload: HttpErrors(&response.errors),
+            })
+        };
+        if let Ok(json) = encoded
+            && tx.send(OutboundEvent::Text(json)).await.is_err()
+        {
+            return;
+        }
+    }
+    if let Ok(json) = serde_json::to_string(&EmptyIdFrame {
+        kind: "complete",
+        id: &op_id,
+    }) {
+        let _ = tx.send(OutboundEvent::Text(json)).await;
+    }
+}
+
+async fn handle_subscribe<Q, M, S>(
+    session: &mut SessionContext<Q, M, S>,
+    msg: ClientMessage,
+) -> bool
 where
     Q: ObjectType + 'static,
     M: ObjectType + 'static,
@@ -411,19 +465,27 @@ where
         return false;
     };
 
-    let Ok(mut ops) = session.operations.lock() else {
-        return false;
+    let (duplicate, full) = {
+        let Ok(ops) = session.operations.lock() else {
+            return false;
+        };
+        (
+            ops.contains_key(&id),
+            ops.len() >= MAX_OPERATIONS_PER_SESSION,
+        )
     };
-    if ops.contains_key(&id) {
-        drop(ops);
-        let _ = session.tx.try_send(OutboundEvent::Close(
-            4409,
-            format!("Subscriber for {id} already exists"),
-        ));
+    if duplicate {
+        let _ = tokio::time::timeout(
+            Duration::from_millis(200),
+            session.tx.send(OutboundEvent::Close(
+                4409,
+                format!("Subscriber for {id} already exists"),
+            )),
+        )
+        .await;
         return true;
     }
-    if ops.len() >= MAX_OPERATIONS_PER_SESSION {
-        drop(ops);
+    if full {
         session.send_empty_id("error", &id);
         return false;
     }
@@ -432,7 +494,8 @@ where
         request,
         GraphQLContext::new(Arc::clone(&session.state.db), session.user.clone())
             .with_sources(session.state.sources.clone())
-            .with_trackers(session.state.trackers.clone()),
+            .with_trackers(session.state.trackers.clone())
+            .with_login_guard(session.guard.clone()),
     );
     let schema = session.state.schema.clone();
     let tx = session.tx.clone();
@@ -442,42 +505,15 @@ where
     session.next_generation = session.next_generation.wrapping_add(1);
     let generation = session.next_generation;
 
-    let handle = tokio::spawn(async move {
-        let _cleanup = OpCleanupGuard {
-            operations,
-            id: op_id.clone(),
-            generation,
-        };
-        let mut stream = schema.execute_stream(request);
-        while let Some(response) = stream.next().await {
-            let encoded = if response.errors.is_empty() {
-                serde_json::to_string(&NextFrame {
-                    kind: data_type,
-                    id: &op_id,
-                    payload: &response,
-                })
-            } else {
-                serde_json::to_string(&ErrorFrame {
-                    kind: "error",
-                    id: &op_id,
-                    payload: HttpErrors(&response.errors),
-                })
-            };
-            if let Ok(json) = encoded
-                && tx.send(OutboundEvent::Text(json)).await.is_err()
-            {
-                return;
-            }
-        }
-        if let Ok(json) = serde_json::to_string(&EmptyIdFrame {
-            kind: "complete",
-            id: &op_id,
-        }) {
-            let _ = tx.send(OutboundEvent::Text(json)).await;
-        }
-    });
+    let handle = tokio::spawn(run_operation(
+        schema, request, tx, data_type, op_id, operations, generation,
+    ));
 
-    ops.insert(id, (generation, handle.abort_handle()));
+    if let Ok(mut ops) = session.operations.lock() {
+        ops.insert(id, (generation, handle.abort_handle()));
+    } else {
+        handle.abort();
+    }
     false
 }
 

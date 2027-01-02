@@ -6,6 +6,7 @@ mod host_http;
 mod http_pool;
 mod jvm;
 pub mod jvm_runtime;
+mod net_guard;
 mod registry;
 
 #[cfg(test)]
@@ -41,5 +42,5 @@ pub use wasm::WasmSource;
 pub use wasm_extensions::{
     Loaded as WasmExtensions, UPSERT_SOURCE_SQL, USER_AGENT as WASM_USER_AGENT,
     load as load_wasm_extensions, load_files as load_wasm_files,
-    persist as persist_wasm_extensions,
+    persist as persist_wasm_extensions, persist_activation as persist_wasm_activation,
 };

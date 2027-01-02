@@ -7,7 +7,6 @@ for cp in range(0x110000):
         if unicodedata.digit(ch, None) == 0:
             zeros.append(cp)
 
-# Verify each zero starts a run of 10 with digit values 0..9
 for z in zeros:
     for i in range(10):
         assert unicodedata.digit(chr(z + i), None) == i, (hex(z), i)

@@ -294,17 +294,10 @@ async fn load_sources_by_ids(
         "SELECT {} FROM source INNER JOIN extension ON source.extension = extension.id WHERE {in_clause}",
         SourceType::SELECT_COLUMNS
     );
-    let mut rows = conn
-        .query(&sql, ())
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(&sql, ()).await?;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    while let Some(row) = rows.next().await? {
         let id = row_i64(&row, 0).map_err(Error::from)?;
         if seen.insert(id) {
             let runtime = registry.and_then(|reg| reg.get(id));
@@ -337,8 +330,7 @@ impl SourceMutationRoot {
                     &input.meta.key,
                     &input.meta.value,
                 )
-                .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                .await?;
 
                 Ok(Some(SetSourceMetaPayload {
                     client_mutation_id: input.client_mutation_id,
@@ -371,11 +363,11 @@ impl SourceMutationRoot {
                     (user_id, source_id, input.key.as_str()),
                 )
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                ?;
             let meta = match rows
                 .next()
                 .await
-                .map_err(|err| Error::new(err.to_string()))?
+                ?
             {
                 Some(row) => Some(SourceMetaType::from_row(&row).map_err(Error::from)?),
                 None => None,
@@ -386,7 +378,7 @@ impl SourceMutationRoot {
                 (user_id, source_id, input.key.as_str()),
             )
             .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            ?;
 
             let source = load_sources_by_ids(&conn, &[source_id], registry)
                 .await?
@@ -424,7 +416,7 @@ impl SourceMutationRoot {
 
             modify_source_metas(&conn, user_id, &meta_by_source_id)
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                ?;
 
             let all_source_ids: Vec<i64> = meta_by_source_id.keys().copied().collect();
             let all_meta_keys: Vec<String> = meta_by_source_id
@@ -449,11 +441,11 @@ impl SourceMutationRoot {
                 let mut rows = conn
                     .query(&sql, params)
                     .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                    ?;
                 while let Some(row) = rows
                     .next()
                     .await
-                    .map_err(|err| Error::new(err.to_string()))?
+                    ?
                 {
                     updated_metas.push(SourceMetaType::from_row(&row).map_err(Error::from)?);
                 }
@@ -530,22 +522,13 @@ impl SourceMutationRoot {
                     let select_sql = format!(
                         "SELECT meta_key, value, source_ref FROM sourcemeta WHERE {where_clause}"
                     );
-                    let mut rows = conn
-                        .query(&select_sql, params.clone())
-                        .await
-                        .map_err(|err| Error::new(err.to_string()))?;
-                    while let Some(row) = rows
-                        .next()
-                        .await
-                        .map_err(|err| Error::new(err.to_string()))?
-                    {
+                    let mut rows = conn.query(&select_sql, params.clone()).await?;
+                    while let Some(row) = rows.next().await? {
                         deleted_metas.push(SourceMetaType::from_row(&row).map_err(Error::from)?);
                     }
 
                     let delete_sql = format!("DELETE FROM sourcemeta WHERE {where_clause}");
-                    conn.execute(&delete_sql, params)
-                        .await
-                        .map_err(|err| Error::new(err.to_string()))?;
+                    conn.execute(&delete_sql, params).await?;
                 }
 
                 let ids_vec: Vec<i64> = all_source_ids.into_iter().collect();
@@ -581,7 +564,7 @@ impl SourceMutationRoot {
                     let core_filters = source
                         .filters()
                         .await
-                        .map_err(|err| Error::new(err.to_string()))?;
+                        ?;
                     let changes = core_filter_changes(
                         &core_filters,
                         input.filters.as_deref().unwrap_or_default(),
@@ -589,12 +572,12 @@ impl SourceMutationRoot {
                     source
                         .search(input.page, input.query.as_deref().unwrap_or(""), &changes)
                         .await
-                        .map_err(|err| Error::new(err.to_string()))?
+                        ?
                 }
                 FetchSourceMangaType::Popular => source
                     .popular(input.page)
                     .await
-                    .map_err(|err| Error::new(err.to_string()))?,
+                    ?,
                 FetchSourceMangaType::Latest => {
                     if !source.info().supports_latest {
                         return Err(Error::new("Source does not support latest"));
@@ -602,13 +585,13 @@ impl SourceMutationRoot {
                     source
                         .latest(input.page)
                         .await
-                        .map_err(|err| Error::new(err.to_string()))?
+                        ?
                 }
             };
 
             let manga_ids = insert_or_update(&conn, source_id, &mangas_page)
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                ?;
 
             let mut mangas = Vec::new();
             if !manga_ids.is_empty() {
@@ -620,12 +603,12 @@ impl SourceMutationRoot {
                 let mut rows = conn
                     .query(&sql, [i64::from(user_id)])
                     .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                    ?;
                 let mut by_id = HashMap::new();
                 while let Some(row) = rows
                     .next()
                     .await
-                    .map_err(|err| Error::new(err.to_string()))?
+                    ?
                 {
                     let manga = MangaType::from_row(&row).map_err(Error::from)?;
                     by_id.insert(manga.id, manga);
@@ -665,19 +648,13 @@ impl SourceMutationRoot {
                     .get(source_id)
                     .ok_or_else(|| Error::new(format!("Source not found: {source_id}")))?;
 
-                let prefs = source
-                    .preferences()
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                let prefs = source.preferences().await?;
                 let (position, target) = usize::try_from(input.change.position)
                     .ok()
                     .and_then(|index| prefs.get(index).map(|pref| (index, pref)))
                     .ok_or_else(|| index_out_of_bounds(input.change.position, prefs.len()))?;
                 let pref_value = extract_pref_value(target, &input.change)?;
-                let updated_prefs = source
-                    .set_preference(position, pref_value)
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                let updated_prefs = source.set_preference(position, pref_value).await?;
                 registry.invalidate_filters(source_id);
 
                 let source_type = load_sources_by_ids(&conn, &[source_id], Some(registry))

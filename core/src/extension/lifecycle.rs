@@ -130,7 +130,11 @@ async fn uninstall(
         || !apk::is_apk_installed(conn, dir, package.pkg_name).await?
     {
         let ids = apk::source_ids_for_pkg(conn, package.pkg_name).await?;
-        install::uninstall(dir, package.pkg_name)?;
+        let dir_owned = dir.to_path_buf();
+        let pkg_owned = package.pkg_name.to_owned();
+        tokio::task::spawn_blocking(move || install::uninstall(&dir_owned, &pkg_owned))
+            .await
+            .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))??;
         for id in ids {
             registry.unregister(id);
         }

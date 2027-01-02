@@ -10,7 +10,7 @@ use crate::backup::handlers::{category, global_meta, manga, source};
 use crate::backup::{
     Backup, BackupCategory, BackupChapter, BackupFlags, BackupHistory, BackupImporter, BackupManga,
     BackupRestoreState, BackupServerSettings, BackupSource, BackupTracking,
-    KoreaderSyncChecksumMethod, StringEntry, SyncRestoreMode, UpdateStrategy,
+    KoreaderSyncChecksumMethod, RestoreOptions, StringEntry, SyncRestoreMode, UpdateStrategy,
     cleanup_automated_backups, clear_syncing_flags, create_backup, create_backup_bytes, decode,
     decode_raw, encode, encode_raw, perform_restore, validate_backup, validate_bytes,
 };
@@ -255,11 +255,13 @@ async fn sync_adopt_respects_versions_and_clears_syncing() {
     let _ = importer
         .restore_bytes(
             &conn,
-            1,
+            RestoreOptions {
+                user_id: 1,
+                flags: BackupFlags::default(),
+                sync_mode: SyncRestoreMode::Adopt,
+            },
             "sync-1",
             &raw,
-            BackupFlags::default(),
-            SyncRestoreMode::Adopt,
             None,
             None,
         )
@@ -369,11 +371,13 @@ async fn importer_handles_invalid_bytes_and_memo_error() {
     let _ = importer
         .restore_bytes(
             &conn,
-            1,
+            RestoreOptions {
+                user_id: 1,
+                flags: BackupFlags::default(),
+                sync_mode: SyncRestoreMode::None,
+            },
             "bad-1",
             b"not-gzip",
-            BackupFlags::default(),
-            SyncRestoreMode::None,
             None,
             None,
         )
@@ -401,11 +405,13 @@ async fn importer_handles_invalid_bytes_and_memo_error() {
     importer
         .restore_backup(
             &conn,
-            1,
+            RestoreOptions {
+                user_id: 1,
+                flags: BackupFlags::default(),
+                sync_mode: SyncRestoreMode::None,
+            },
             "bad-memo",
             &bad_memo,
-            BackupFlags::default(),
-            SyncRestoreMode::None,
             None,
             None,
         )
@@ -538,11 +544,13 @@ async fn importer_subscribe_restore_backup_and_error_paths() {
     let result = importer
         .restore_backup(
             &conn,
-            1,
+            RestoreOptions {
+                user_id: 1,
+                flags: BackupFlags::default(),
+                sync_mode: SyncRestoreMode::None,
+            },
             "r-1",
             &backup,
-            BackupFlags::default(),
-            SyncRestoreMode::None,
             None,
             None,
         )
@@ -559,11 +567,13 @@ async fn importer_subscribe_restore_backup_and_error_paths() {
     let bytes_result = importer
         .restore_bytes(
             &conn,
-            1,
+            RestoreOptions {
+                user_id: 1,
+                flags: BackupFlags::default(),
+                sync_mode: SyncRestoreMode::None,
+            },
             "r-2",
             &gzipped,
-            BackupFlags::default(),
-            SyncRestoreMode::None,
             None,
             None,
         )
@@ -580,11 +590,13 @@ async fn importer_subscribe_restore_backup_and_error_paths() {
     let fail_result = importer
         .restore_backup(
             &conn,
-            1,
+            RestoreOptions {
+                user_id: 1,
+                flags: BackupFlags::default(),
+                sync_mode: SyncRestoreMode::None,
+            },
             "r-fail",
             &backup,
-            BackupFlags::default(),
-            SyncRestoreMode::None,
             None,
             None,
         )
@@ -795,11 +807,13 @@ async fn restore_full_backup_applies_settings_but_reports_invalid_chapter() {
     let _ = importer
         .restore_bytes(
             &conn,
-            1,
+            RestoreOptions {
+                user_id: 1,
+                flags: BackupFlags::default(),
+                sync_mode: SyncRestoreMode::None,
+            },
             "full-settings",
             full_bytes,
-            BackupFlags::default(),
-            SyncRestoreMode::None,
             None,
             Some(&config),
         )
@@ -895,11 +909,13 @@ async fn restore_with_include_server_settings_false_leaves_server_conf_unchanged
     let _ = importer
         .restore_bytes(
             &conn,
-            1,
+            RestoreOptions {
+                user_id: 1,
+                flags,
+                sync_mode: SyncRestoreMode::None,
+            },
             "no-server-settings",
             full_bytes,
-            flags,
-            SyncRestoreMode::None,
             None,
             Some(&config),
         )

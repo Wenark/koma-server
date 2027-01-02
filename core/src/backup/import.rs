@@ -147,13 +147,18 @@ impl StateStore {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct RestoreOptions {
+    pub user_id: i32,
+    pub flags: BackupFlags,
+    pub sync_mode: SyncRestoreMode,
+}
+
 struct QueuedRestore {
     conn: Connection,
-    user_id: i32,
+    options: RestoreOptions,
     restore_id: String,
     bytes: Bytes,
-    flags: BackupFlags,
-    sync_mode: SyncRestoreMode,
     tracker_manager: Option<Arc<Trackers>>,
     config: Option<Arc<ServerConfig>>,
     sources: Option<Arc<SourceRegistry>>,
@@ -224,7 +229,11 @@ impl BackupImporter {
     }
 
     pub fn attach_user_settings_listener(&self, listener: Arc<dyn Fn(i32) + Send + Sync>) {
-        let _ = self.on_user_settings_restored.set(listener);
+        if self.on_user_settings_restored.set(listener).is_err() {
+            eprintln!(
+                "Warning: user settings restore listener already registered, keeping the original"
+            );
+        }
     }
 
     fn actor(&self) -> &Actor {
@@ -282,18 +291,12 @@ impl BackupImporter {
         permit_rx.await.ok()
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors ProtoBackupImport.restore parameters plus owned db connection"
-    )]
     pub async fn start_restore_bytes(
         &self,
         conn: Connection,
-        user_id: i32,
+        options: RestoreOptions,
         restore_id: String,
         bytes: impl Into<Bytes>,
-        flags: BackupFlags,
-        sync_mode: SyncRestoreMode,
         tracker_manager: Option<Arc<Trackers>>,
         config: Option<Arc<ServerConfig>>,
     ) -> Option<BackupRestoreState> {
@@ -301,11 +304,9 @@ impl BackupImporter {
         let (started_tx, started_rx) = oneshot::channel();
         let job = QueuedRestore {
             conn,
-            user_id,
+            options,
             restore_id: restore_id.clone(),
             bytes: bytes.into(),
-            flags,
-            sync_mode,
             tracker_manager,
             config,
             sources: self.sources.clone(),
@@ -324,18 +325,12 @@ impl BackupImporter {
         started_rx.await.ok()
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors ProtoBackupImport.restore parameters plus db connection"
-    )]
     pub async fn restore_bytes(
         &self,
         conn: &Connection,
-        user_id: i32,
+        options: RestoreOptions,
         restore_id: &str,
         bytes: &[u8],
-        flags: BackupFlags,
-        sync_mode: SyncRestoreMode,
         tracker_manager: Option<&Trackers>,
         config: Option<&ServerConfig>,
     ) -> ValidationResult {
@@ -354,11 +349,9 @@ impl BackupImporter {
                 sources: self.sources.as_deref(),
                 on_user_settings_restored: self.on_user_settings_restored.get().map(Arc::as_ref),
             },
-            user_id,
+            options,
             restore_id,
             Bytes::copy_from_slice(bytes),
-            flags,
-            sync_mode,
             None,
         )
         .await;
@@ -366,18 +359,12 @@ impl BackupImporter {
         result
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors ProtoBackupImport.restore parameters plus db connection"
-    )]
     pub async fn restore_backup(
         &self,
         conn: &Connection,
-        user_id: i32,
+        options: RestoreOptions,
         restore_id: &str,
         backup: &Backup,
-        flags: BackupFlags,
-        sync_mode: SyncRestoreMode,
         tracker_manager: Option<&Trackers>,
         config: Option<&ServerConfig>,
     ) -> ValidationResult {
@@ -396,11 +383,9 @@ impl BackupImporter {
                 sources: self.sources.as_deref(),
                 on_user_settings_restored: self.on_user_settings_restored.get().map(Arc::as_ref),
             },
-            user_id,
+            options,
             restore_id,
             backup,
-            flags,
-            sync_mode,
             None,
         )
         .await;
@@ -432,11 +417,9 @@ async fn run_actor(
                         sources: job.sources.as_deref(),
                         on_user_settings_restored: on_user_settings_restored.get().map(Arc::as_ref),
                     },
-                    job.user_id,
+                    job.options,
                     &job.restore_id,
                     job.bytes,
-                    job.flags,
-                    job.sync_mode,
                     job.started_tx,
                 )
                 .await;
@@ -460,22 +443,16 @@ async fn run_actor(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "decodes backup off-thread and runs restore inside actor turn"
-)]
 async fn execute_restore_bytes(
     states: &StateStore,
     cancel: &CancellationToken,
     env: RestoreEnv<'_>,
-    user_id: i32,
+    options: RestoreOptions,
     restore_id: &str,
     bytes: Bytes,
-    flags: BackupFlags,
-    sync_mode: SyncRestoreMode,
     mut started_tx: Option<oneshot::Sender<BackupRestoreState>>,
 ) -> ValidationResult {
-    let is_sync = sync_mode.is_sync();
+    let is_sync = options.sync_mode.is_sync();
     let decoded = tokio::task::spawn_blocking(move || {
         if is_sync {
             decode_raw(&bytes)
@@ -489,7 +466,7 @@ async fn execute_restore_bytes(
 
     if let Ok(backup) = decoded {
         run_restore(
-            states, cancel, env, user_id, restore_id, &backup, flags, sync_mode, started_tx,
+            states, cancel, env, options, restore_id, &backup, started_tx,
         )
         .await
     } else {
@@ -497,43 +474,36 @@ async fn execute_restore_bytes(
         if let Some(tx) = started_tx.take() {
             let _ = tx.send(BackupRestoreState::Failure);
         }
-        if sync_mode.is_sync() {
-            let _ = clear_syncing_flags(env.conn, user_id).await;
+        if options.sync_mode.is_sync() {
+            let _ = clear_syncing_flags(env.conn, options.user_id).await;
         }
         ValidationResult::default()
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "executes restore with state updates and oneshot start signal"
-)]
 async fn run_restore(
     states: &StateStore,
     cancel: &CancellationToken,
     env: RestoreEnv<'_>,
-    user_id: i32,
+    options: RestoreOptions,
     restore_id: &str,
     backup: &Backup,
-    flags: BackupFlags,
-    sync_mode: SyncRestoreMode,
     mut started_tx: Option<oneshot::Sender<BackupRestoreState>>,
 ) -> ValidationResult {
     let conn = env.conn;
-    let result =
-        perform_restore_with_progress(env, user_id, backup, flags, sync_mode, cancel, |state| {
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            states.update(restore_id, state.clone());
-            if let Some(tx) = started_tx.take() {
-                let _ = tx.send(state);
-            }
-            Ok(())
-        })
-        .await;
-    if sync_mode.is_sync() {
-        let _ = clear_syncing_flags(conn, user_id).await;
+    let result = perform_restore_with_progress(env, options, backup, cancel, |state| {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        states.update(restore_id, state.clone());
+        if let Some(tx) = started_tx.take() {
+            let _ = tx.send(state);
+        }
+        Ok(())
+    })
+    .await;
+    if options.sync_mode.is_sync() {
+        let _ = clear_syncing_flags(conn, options.user_id).await;
     }
     if let Ok((_, errors)) = &result
         && !errors.is_empty()
@@ -607,10 +577,12 @@ pub async fn perform_restore(
             sources: None,
             on_user_settings_restored: None,
         },
-        user_id,
+        RestoreOptions {
+            user_id,
+            flags,
+            sync_mode,
+        },
         backup,
-        flags,
-        sync_mode,
         &cancel,
         |_| Ok(()),
     )
@@ -638,13 +610,16 @@ async fn sync_restored_stores(
 
 async fn perform_restore_with_progress(
     env: RestoreEnv<'_>,
-    user_id: i32,
+    options: RestoreOptions,
     backup: &Backup,
-    flags: BackupFlags,
-    sync_mode: SyncRestoreMode,
     cancel: &CancellationToken,
     mut on_state: impl FnMut(BackupRestoreState) -> Result<()>,
 ) -> Result<(ValidationResult, Vec<String>)> {
+    let RestoreOptions {
+        user_id,
+        flags,
+        sync_mode,
+    } = options;
     let mut validation = validate_backup(env.conn, user_id, backup, env.tracker_manager).await?;
     let can_manage_settings =
         has_permission_for_user(env.conn, i64::from(user_id), UserPermission::ManageSettings)
@@ -681,19 +656,7 @@ async fn perform_restore_with_progress(
             current: restore_settings,
             total_manga: restore_amount,
         })?;
-        crate::db::in_scope(env.conn, async |conn| {
-            user_settings::restore(
-                conn,
-                user_id,
-                backup.user_settings.as_deref(),
-                backup.server_settings.as_deref(),
-            )
-            .await
-        })
-        .await?;
-        if let Some(listener) = env.on_user_settings_restored {
-            listener(user_id);
-        }
+        restore_user_preferences(&env, user_id, backup).await?;
     }
 
     let category_mapping = if flags.include_categories {
@@ -723,26 +686,39 @@ async fn perform_restore_with_progress(
 
     restore_extensions(&env, user_id, backup, flags, sync_mode, &mut validation).await?;
 
-    let source_mapping = backup.source_map();
     let mut errors = Vec::new();
     if !mangas.is_empty() {
-        restore_manga_chunks(
-            env,
-            user_id,
-            mangas,
-            &category_mapping,
-            &source_mapping,
-            flags,
-            sync_mode,
+        let plan = MangaRestorePlan {
+            options,
+            category_mapping,
+            source_mapping: backup.source_map(),
             base,
             restore_amount,
-            cancel,
-            &mut errors,
-            &mut on_state,
-        )
-        .await?;
+        };
+        restore_manga_chunks(env, mangas, &plan, cancel, &mut errors, &mut on_state).await?;
     }
     Ok((validation, errors))
+}
+
+async fn restore_user_preferences(
+    env: &RestoreEnv<'_>,
+    user_id: i32,
+    backup: &Backup,
+) -> Result<()> {
+    crate::db::in_scope(env.conn, async |conn| {
+        user_settings::restore(
+            conn,
+            user_id,
+            backup.user_settings.as_deref(),
+            backup.server_settings.as_deref(),
+        )
+        .await
+    })
+    .await?;
+    if let Some(listener) = env.on_user_settings_restored {
+        listener(user_id);
+    }
+    Ok(())
 }
 
 async fn restore_extensions(
@@ -774,24 +750,27 @@ async fn restore_extensions(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "runs chunked manga restore transactions with progress reporting"
-)]
-async fn restore_manga_chunks(
-    env: RestoreEnv<'_>,
-    user_id: i32,
-    mangas: &[super::BackupManga],
-    category_mapping: &HashMap<i32, i32>,
-    source_mapping: &HashMap<i64, String>,
-    flags: BackupFlags,
-    sync_mode: SyncRestoreMode,
+struct MangaRestorePlan {
+    options: RestoreOptions,
+    category_mapping: HashMap<i32, i32>,
+    source_mapping: HashMap<i64, String>,
     base: i32,
     restore_amount: i32,
+}
+
+async fn restore_manga_chunks(
+    env: RestoreEnv<'_>,
+    mangas: &[super::BackupManga],
+    plan: &MangaRestorePlan,
     cancel: &CancellationToken,
     errors: &mut Vec<String>,
     on_state: &mut impl FnMut(BackupRestoreState) -> Result<()>,
 ) -> Result<()> {
+    let RestoreOptions {
+        user_id,
+        flags,
+        sync_mode,
+    } = plan.options;
     let mut existing_manga = manga::preload_existing_manga(env.conn, user_id).await?;
     let default_category_id = if flags.include_categories {
         manga::load_default_category_id(env.conn, user_id).await?
@@ -800,8 +779,8 @@ async fn restore_manga_chunks(
     };
     let batch_ctx = manga::BatchRestoreContext {
         user_id,
-        category_mapping,
-        source_mapping,
+        category_mapping: &plan.category_mapping,
+        source_mapping: &plan.source_mapping,
         default_category_id,
         flags,
         sync_mode,
@@ -817,10 +796,10 @@ async fn restore_manga_chunks(
                 if cancel.is_cancelled() {
                     return Err(Error::Cancelled);
                 }
-                let current = i32::try_from(chunk_start + offset + 1).unwrap_or(0) + base;
+                let current = i32::try_from(chunk_start + offset + 1).unwrap_or(0) + plan.base;
                 on_state(BackupRestoreState::RestoringManga {
                     current,
-                    total_manga: restore_amount,
+                    total_manga: plan.restore_amount,
                     title: backup_manga.title.clone().unwrap_or_default(),
                 })?;
                 manga::restore_in_batch(

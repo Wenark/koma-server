@@ -166,7 +166,7 @@ impl BgmOAuth {
     }
 
     pub fn to_json(&self) -> TrackResult<String> {
-        serde_json::to_string(self).map_err(|error| TrackError::message(error.to_string()))
+        serde_json::to_string(self).map_err(TrackError::from)
     }
 
     #[must_use]
@@ -261,8 +261,7 @@ struct BgmUser {
 }
 
 pub fn parse_search(body: &str, track_id: i32) -> TrackResult<Vec<TrackSearch>> {
-    let parsed: BgmSearchResult =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: BgmSearchResult = serde_json::from_str(body)?;
     Ok(parsed
         .data
         .into_iter()
@@ -272,8 +271,7 @@ pub fn parse_search(body: &str, track_id: i32) -> TrackResult<Vec<TrackSearch>> 
 }
 
 pub fn parse_collection(body: &str, track: &mut Track) -> TrackResult<()> {
-    let parsed: BgmCollectionResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: BgmCollectionResponse = serde_json::from_str(body)?;
     track.status = from_api_status(parsed.collection_type)?;
     track.last_chapter_read = f64::from(parsed.ep_status.unwrap_or(0));
     track.score = f64::from(parsed.rate.unwrap_or(0));
@@ -282,8 +280,7 @@ pub fn parse_collection(body: &str, track: &mut Track) -> TrackResult<()> {
 }
 
 pub fn parse_user(body: &str) -> TrackResult<String> {
-    let parsed: BgmUser =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: BgmUser = serde_json::from_str(body)?;
     Ok(parsed.username)
 }
 
@@ -317,6 +314,16 @@ impl Bangumi {
             .set_track_token(user_id, self.id, Some(&token));
     }
 
+    fn try_save_token(&self, user_id: i32, oauth: Option<&BgmOAuth>) -> TrackResult<()> {
+        let token = match oauth {
+            Some(value) => value.to_json()?,
+            None => "null".to_owned(),
+        };
+        self.preferences
+            .try_set_track_token(user_id, self.id, Some(&token))
+            .map_err(TrackError::from)
+    }
+
     async fn auth_headers(&self, user_id: i32) -> TrackResult<Vec<(String, String)>> {
         let mut oauth = self
             .restore_token(user_id)
@@ -333,7 +340,7 @@ impl Bangumi {
                     .ok_or_else(|| TrackError::message("cannot parse token response"))?;
                 refreshed.created_at = date::now_millis() / 1000;
                 refreshed.user_id = oauth.user_id;
-                self.save_token(user_id, Some(&refreshed));
+                self.try_save_token(user_id, Some(&refreshed))?;
                 oauth = refreshed;
             }
         }
@@ -401,9 +408,9 @@ impl Bangumi {
 
     pub async fn login_code(&self, user_id: i32, code: &str) -> TrackResult<()> {
         let oauth = self.access_token(code).await?;
-        self.save_token(user_id, Some(&oauth));
+        self.try_save_token(user_id, Some(&oauth))?;
         let username = self.fetch_username(user_id).await?;
-        self.save_credentials(user_id, &username, &oauth.access_token);
+        self.try_save_credentials(user_id, &username, &oauth.access_token)?;
         Ok(())
     }
 }

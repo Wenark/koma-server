@@ -100,7 +100,10 @@ pub fn to_int(value: f64) -> i32 {
     if value <= -2_147_483_648.0 {
         return i32::MIN;
     }
-    #[expect(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Kotlin toInt truncates fractional values toward zero"
+    )]
     {
         value as i32
     }

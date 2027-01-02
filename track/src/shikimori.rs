@@ -233,14 +233,12 @@ struct RawSmUserId {
 }
 
 pub fn parse_manga(body: &str) -> TrackResult<SmManga> {
-    let raw: RawSmManga =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let raw: RawSmManga = serde_json::from_str(body)?;
     Ok(SmManga::from(raw))
 }
 
 pub fn parse_search(body: &str, track_id: i32) -> TrackResult<Vec<TrackSearch>> {
-    let items: Vec<RawSmManga> =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let items: Vec<RawSmManga> = serde_json::from_str(body)?;
     Ok(items
         .into_iter()
         .map(|item| SmManga::from(item).into_track_search(track_id))
@@ -248,8 +246,7 @@ pub fn parse_search(body: &str, track_id: i32) -> TrackResult<Vec<TrackSearch>> 
 }
 
 pub fn parse_user_list(body: &str, manga: &SmManga, track_id: i32) -> TrackResult<Option<Track>> {
-    let entries: Vec<RawSmUserRate> =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let entries: Vec<RawSmUserRate> = serde_json::from_str(body)?;
     if entries.len() > 1 {
         return Err(TrackError::message("Too many manga in response"));
     }
@@ -270,14 +267,12 @@ pub fn parse_user_list(body: &str, manga: &SmManga, track_id: i32) -> TrackResul
 }
 
 pub fn parse_add_response(body: &str) -> TrackResult<i64> {
-    let parsed: RawSmId =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawSmId = serde_json::from_str(body)?;
     Ok(parsed.id)
 }
 
 pub fn parse_current_user(body: &str) -> TrackResult<i32> {
-    let parsed: RawSmUserId =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawSmUserId = serde_json::from_str(body)?;
     Ok(parsed.id)
 }
 
@@ -346,6 +341,13 @@ impl Shikimori {
             .set_track_token(user_id, self.id, Some(&token));
     }
 
+    fn try_save_token(&self, user_id: i32, oauth: Option<&SmOAuth>) -> TrackResult<()> {
+        let token = oauth.map_or_else(|| "null".to_owned(), SmOAuth::to_json);
+        self.preferences
+            .try_set_track_token(user_id, self.id, Some(&token))
+            .map_err(TrackError::from)
+    }
+
     async fn auth_headers(&self, user_id: i32) -> TrackResult<Vec<(String, String)>> {
         let mut oauth = self
             .restore_token(user_id)
@@ -360,7 +362,7 @@ impl Shikimori {
             if response.is_success() {
                 let refreshed = SmOAuth::from_json(&response.body)
                     .ok_or_else(|| TrackError::message("cannot parse token response"))?;
-                self.save_token(user_id, Some(&refreshed));
+                self.try_save_token(user_id, Some(&refreshed))?;
                 oauth = refreshed;
             }
         }
@@ -426,9 +428,9 @@ impl Shikimori {
 
     pub async fn login_with_code(&self, user_id: i32, code: &str) -> TrackResult<()> {
         let oauth = self.access_token(code).await?;
-        self.save_token(user_id, Some(&oauth));
+        self.try_save_token(user_id, Some(&oauth))?;
         let user = self.current_user(user_id).await?;
-        self.save_credentials(user_id, &user.to_string(), &oauth.access_token);
+        self.try_save_credentials(user_id, &user.to_string(), &oauth.access_token)?;
         Ok(())
     }
 }

@@ -3,7 +3,9 @@ use std::sync::Arc;
 use async_graphql::{Context, Error, InputObject, Object, Result, SimpleObject};
 use uuid::Uuid;
 
-use crate::backup::{Backup, BackupFlags, BackupImporter, SyncRestoreMode, export::export_bytes};
+use crate::backup::{
+    Backup, BackupFlags, BackupImporter, RestoreOptions, SyncRestoreMode, export::export_bytes,
+};
 use crate::config::ServerConfig;
 use crate::graphql::auth::UserPermission;
 use crate::graphql::context::{db_connection, gql_user, require_user_id};
@@ -90,10 +92,7 @@ impl BackupMutation {
         let user_id = require_user_id(ctx)?;
         let conn = db_connection(ctx).await?;
         let importer = Arc::clone(ctx.data::<Arc<BackupImporter>>()?);
-        let upload_value = input
-            .backup
-            .value(ctx)
-            .map_err(|err| Error::new(err.to_string()))?;
+        let upload_value = input.backup.value(ctx)?;
         let bytes = upload_value.content;
         let flags = flags_from_partial(input.flags.as_ref());
         let restore_id = Uuid::new_v4().to_string();
@@ -102,11 +101,13 @@ impl BackupMutation {
         let status = importer
             .start_restore_bytes(
                 conn,
-                user_id,
+                RestoreOptions {
+                    user_id,
+                    flags,
+                    sync_mode: SyncRestoreMode::None,
+                },
                 restore_id.clone(),
                 bytes,
-                flags,
-                SyncRestoreMode::None,
                 tracker_manager,
                 config,
             )
@@ -165,12 +166,12 @@ impl BackupMutation {
             effective_flags,
             ctx.data_opt::<Arc<ServerConfig>>().map(Arc::as_ref),
         )
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+        .await?;
         let filename = Backup::filename("");
         let token = storage
-            .save_file(&filename, &bytes)
-            .map_err(|err| Error::new(err.to_string()))?;
+            .save_file_async(&filename, bytes)
+            .await
+            .map_err(Error::from)?;
 
         Ok(CreateBackupPayload {
             client_mutation_id: input.and_then(|inp| inp.client_mutation_id),

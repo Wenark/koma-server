@@ -284,7 +284,9 @@ impl Updater {
     }
 
     pub fn attach_sync_runtime(&self, sync: Arc<SyncRuntime>) {
-        let _ = self.inner.sync_runtime.set(sync);
+        if self.inner.sync_runtime.set(sync).is_err() {
+            eprintln!("Warning: sync runtime already registered, keeping the original");
+        }
     }
 
     pub fn shutdown(&self) {
@@ -387,7 +389,7 @@ impl Updater {
         let batch = prepare_category_batch(
             &conn,
             user_id,
-            &categories,
+            categories,
             force_all,
             automated_update,
             auto_wants.as_ref(),
@@ -1103,8 +1105,7 @@ async fn fetch_auto_update_batches(
             continue;
         };
         if let Ok(batch) =
-            prepare_category_batch(&conn, user_id, &categories, false, true, Some(&auto_wants))
-                .await
+            prepare_category_batch(&conn, user_id, categories, false, true, Some(&auto_wants)).await
         {
             batches.push(batch);
         }
@@ -1115,12 +1116,12 @@ async fn fetch_auto_update_batches(
 async fn prepare_category_batch(
     conn: &Connection,
     user_id: i32,
-    categories: &[Category],
+    categories: Vec<Category>,
     force_all: bool,
     automated_update: bool,
     auto_wants_update: Option<&HashSet<i32>>,
 ) -> Result<PreparedCategoryBatch> {
-    let (categories_to_update, skipped_categories, excluded_categories) =
+    let (categories_to_update, skipped_categories, excluded_ids) =
         partition_categories(categories, force_all);
     let mut update_status_categories = HashMap::new();
     update_status_categories.insert(CategoryUpdateStatus::Updating, categories_to_update.clone());
@@ -1141,9 +1142,9 @@ async fn prepare_category_batch(
     let mangas_to_categories = get_mangas_categories(conn, user_id, &manga_ids).await?;
     let rules = load_skip_rules(conn, user_id).await?;
     let (mangas_to_update, skipped_mangas) = filter_mangas(
-        &all_mangas,
+        all_mangas,
         &mangas_to_categories,
-        &excluded_categories,
+        &excluded_ids,
         rules,
         force_all,
     );

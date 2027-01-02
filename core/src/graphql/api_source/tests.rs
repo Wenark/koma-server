@@ -776,7 +776,7 @@ async fn fetch_source_manga_filter_changes() {
 }
 
 #[tokio::test]
-async fn sources_pagination_and_preference_range() {
+async fn sources_pagination_excludes_uninstalled_extensions_and_checks_preference_range() {
     let (db, reg) = setup_db().await;
     let schema = build_schema(Arc::clone(&reg));
 
@@ -788,7 +788,7 @@ async fn sources_pagination_and_preference_range() {
         r"{ sources(first: 1) { totalCount nodes { id } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }",
     )
     .await;
-    assert_eq!(first["data"]["sources"]["totalCount"], 3);
+    assert_eq!(first["data"]["sources"]["totalCount"], 2);
     assert_eq!(first["data"]["sources"]["nodes"][0]["id"], "0");
     assert_eq!(first["data"]["sources"]["pageInfo"]["hasNextPage"], true);
     assert_eq!(
@@ -803,10 +803,10 @@ async fn sources_pagination_and_preference_range() {
         &db,
         &reg,
         admin_user(),
-        r#"{ sources(first: 1, after: "100") { nodes { id } pageInfo { hasNextPage hasPreviousPage } } }"#,
+        r#"{ sources(first: 1, after: "0") { nodes { id } pageInfo { hasNextPage hasPreviousPage } } }"#,
     )
     .await;
-    assert_eq!(after["data"]["sources"]["nodes"][0]["id"], "200");
+    assert_eq!(after["data"]["sources"]["nodes"][0]["id"], "100");
     assert_eq!(after["data"]["sources"]["pageInfo"]["hasNextPage"], false);
     assert_eq!(
         after["data"]["sources"]["pageInfo"]["hasPreviousPage"],
@@ -821,7 +821,7 @@ async fn sources_pagination_and_preference_range() {
         r"{ sources(last: 1) { nodes { id } } }",
     )
     .await;
-    assert_eq!(last["data"]["sources"]["nodes"][0]["id"], "200");
+    assert_eq!(last["data"]["sources"]["nodes"][0]["id"], "100");
 
     let out_of_range = exec(
         &schema,

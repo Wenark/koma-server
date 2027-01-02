@@ -309,7 +309,7 @@ impl SourceQueryRoot {
         let order_sql = build_order_by_sql(&specs, has_before_or_last, false);
         let reverse_order_sql = build_order_by_sql(&specs, has_before_or_last, true);
         let needs = PaginationNeeds::from_context(ctx);
-        let from = "FROM source INNER JOIN extension ON source.extension = extension.id";
+        let from = "FROM source INNER JOIN extension ON source.extension = extension.id AND extension.is_installed = 1";
         let (where_sql, base_params) = where_clause(base.as_ref());
 
         let total = if needs.total {
@@ -387,18 +387,13 @@ impl SourceQueryRoot {
         let source = registry
             .get(sid)
             .ok_or_else(|| Error::new(format!("Source not found: {sid}")))?;
-        let resolved = source
-            .resolve(&url)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let resolved = source.resolve(&url).await?;
         let ResolvedResource::Manga { manga, chapter } = resolved;
         let page = MangasPage {
             mangas: vec![manga],
             has_next_page: false,
         };
-        let manga_ids = insert_or_update(&conn, sid, &page)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let manga_ids = insert_or_update(&conn, sid, &page).await?;
         let Some(&manga_id) = manga_ids.first() else {
             return Ok(None);
         };
@@ -408,13 +403,8 @@ impl SourceQueryRoot {
         );
         let mut manga_rows = conn
             .query(&manga_sql, (i64::from(user_id), i64::from(manga_id)))
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
-        let Some(manga_row) = manga_rows
-            .next()
-            .await
-            .map_err(|err| Error::new(err.to_string()))?
-        else {
+            .await?;
+        let Some(manga_row) = manga_rows.next().await? else {
             return Ok(None);
         };
         let manga_type = MangaType::from_row(&manga_row).map_err(Error::from)?;
@@ -428,13 +418,8 @@ impl SourceQueryRoot {
                     &ch_sql,
                     (i64::from(user_id), i64::from(manga_id), ch.url.as_str()),
                 )
-                .await
-                .map_err(|err| Error::new(err.to_string()))?;
-            match ch_rows
-                .next()
-                .await
-                .map_err(|err| Error::new(err.to_string()))?
-            {
+                .await?;
+            match ch_rows.next().await? {
                 Some(row) => Some(ChapterType::from_row(&row).map_err(Error::from)?),
                 None => None,
             }

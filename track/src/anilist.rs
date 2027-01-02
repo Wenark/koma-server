@@ -364,8 +364,6 @@ struct RawAlStaffNode {
 
 #[derive(Deserialize)]
 struct RawAlStaffEdge {
-    #[expect(dead_code)]
-    id: i32,
     role: String,
     node: RawAlStaffNode,
 }
@@ -594,6 +592,13 @@ impl Anilist {
             .set_track_token(user_id, self.id, Some(&token));
     }
 
+    fn try_save_oauth(&self, user_id: i32, oauth: Option<&AlOAuth>) -> TrackResult<()> {
+        let token = oauth.map_or_else(|| "null".to_owned(), AlOAuth::to_json);
+        self.preferences
+            .try_set_track_token(user_id, self.id, Some(&token))
+            .map_err(TrackError::from)
+    }
+
     fn auth_headers(&self, user_id: i32) -> TrackResult<Vec<(String, String)>> {
         if self.get_if_auth_expired(user_id) {
             return Err(TrackError::TokenExpired);
@@ -695,24 +700,22 @@ impl Anilist {
 
     pub async fn login(&self, user_id: i32, token: &str) -> TrackResult<()> {
         let oauth = Self::create_oauth(token);
-        self.save_oauth(user_id, Some(&oauth));
+        self.try_save_oauth(user_id, Some(&oauth))?;
         let (username, score_type) = self.current_user(user_id).await?;
         self.preferences
-            .set_score_type(user_id, self.id, &score_type);
-        self.save_credentials(user_id, &username.to_string(), &oauth.access_token);
+            .try_set_score_type(user_id, self.id, &score_type)?;
+        self.try_save_credentials(user_id, &username.to_string(), &oauth.access_token)?;
         Ok(())
     }
 }
 
 fn parse_add_manga(body: &str) -> TrackResult<i64> {
-    let parsed: RawAlAddResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawAlAddResponse = serde_json::from_str(body)?;
     Ok(parsed.data.save_media_list_entry.id)
 }
 
 pub(crate) fn parse_search(body: &str, offset_seconds: i32) -> TrackResult<Vec<TrackSearch>> {
-    let parsed: RawAlSearchResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawAlSearchResponse = serde_json::from_str(body)?;
     Ok(parsed
         .data
         .page
@@ -723,8 +726,7 @@ pub(crate) fn parse_search(body: &str, offset_seconds: i32) -> TrackResult<Vec<T
 }
 
 pub(crate) fn parse_user_list(body: &str, offset_seconds: i32) -> TrackResult<Vec<Track>> {
-    let parsed: RawAlUserListResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawAlUserListResponse = serde_json::from_str(body)?;
     parsed
         .data
         .page
@@ -751,8 +753,7 @@ fn parse_user_manga(item: RawAlMediaListEntry, offset_seconds: i32) -> TrackResu
 }
 
 fn parse_current_user(body: &str) -> TrackResult<(i32, String)> {
-    let parsed: RawAlCurrentUserResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawAlCurrentUserResponse = serde_json::from_str(body)?;
     Ok((
         parsed.data.viewer.id,
         parsed.data.viewer.media_list_options.score_format,

@@ -507,15 +507,8 @@ async fn fetch_pagination_info(
 ) -> Result<(i64, Option<i32>, Option<i32>)> {
     let total = if needs.total {
         let count_sql = format!("SELECT COUNT(manga.id) FROM {from_clause}{where_sql}");
-        let mut rows = conn
-            .query(&count_sql, base_params.to_vec())
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
-        match rows
-            .next()
-            .await
-            .map_err(|err| Error::new(err.to_string()))?
-        {
+        let mut rows = conn.query(&count_sql, base_params.to_vec()).await?;
+        match rows.next().await? {
             Some(row) => row_i64(&row, 0).map_err(Error::from)?,
             None => 0,
         }
@@ -547,15 +540,8 @@ async fn query_single_i32(
     sql: &str,
     params: &[SqlValue],
 ) -> Result<Option<i32>> {
-    let mut rows = conn
-        .query(sql, params.to_vec())
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    match rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    let mut rows = conn.query(sql, params.to_vec()).await?;
+    match rows.next().await? {
         Some(row) => Ok(Some(row_i32(&row, 0).map_err(Error::from)?)),
         None => Ok(None),
     }
@@ -640,16 +626,9 @@ async fn fetch_manga_nodes(
     sql: &str,
     params: Vec<SqlValue>,
 ) -> Result<Vec<MangaType>> {
-    let mut rows = conn
-        .query(sql, params)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(sql, params).await?;
     let mut nodes = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    while let Some(row) = rows.next().await? {
         nodes.push(MangaType::from_row(&row).map_err(Error::from)?);
     }
     Ok(nodes)

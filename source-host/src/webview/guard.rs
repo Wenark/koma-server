@@ -1,64 +1,34 @@
 use super::{Result, WebViewError};
+use crate::net_guard::{NetGuard, is_private};
 use std::net::IpAddr;
-use url::{Host, Url};
+use url::Url;
 
-fn blocked(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || ip.is_broadcast()
-                || matches!(ip.octets(), [100, 64..=127, _, _] | [0, _, _, _])
-        }
-        IpAddr::V6(ip) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local()
-                || ip.to_ipv4_mapped().is_some()
-        }
-    }
-}
-
-pub(super) fn blocked_peer(response: &serde_json::Value) -> bool {
+pub(super) fn blocked_peer(response: &serde_json::Value, guard: &NetGuard) -> bool {
     response["remoteIPAddress"].as_str().is_some_and(|address| {
         !address.is_empty()
             && address
                 .trim_matches(['[', ']'])
                 .parse::<IpAddr>()
-                .map_or(true, blocked)
+                .map_or(true, is_private)
+            && !response["url"]
+                .as_str()
+                .and_then(|url| Url::parse(url).ok())
+                .is_some_and(|url| guard.exempt(&url))
     })
 }
 
-pub(super) async fn check(input: &str, allow_private: bool) -> Result<Url> {
+pub(super) async fn check(input: &str, guard: Option<&NetGuard>) -> Result<Url> {
     let url = Url::parse(input)?;
-    let deny = || WebViewError::Blocked(input.to_owned());
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(deny());
+        return Err(WebViewError::Blocked(input.to_owned()));
     }
-    if allow_private {
-        return Ok(url);
+    if let Some(guard) = guard {
+        guard
+            .check_resolved(&url)
+            .await
+            .map_err(|_| WebViewError::Blocked(input.to_owned()))?;
     }
-    let forbidden = match url.host().ok_or_else(deny)? {
-        Host::Ipv4(ip) => blocked(ip.into()),
-        Host::Ipv6(ip) => blocked(ip.into()),
-        Host::Domain(domain) => {
-            let name = domain.trim_end_matches('.');
-            if name == "localhost" || name.ends_with(".localhost") {
-                return Err(deny());
-            }
-            let mut addresses =
-                tokio::net::lookup_host((domain, url.port_or_known_default().ok_or_else(deny)?))
-                    .await?
-                    .peekable();
-            addresses.peek().is_none() || addresses.any(|addr| blocked(addr.ip()))
-        }
-    };
-    if forbidden { Err(deny()) } else { Ok(url) }
+    Ok(url)
 }
 
 #[cfg(test)]
@@ -67,6 +37,7 @@ mod tests {
 
     #[tokio::test]
     async fn guard_checks_canonical_hosts_and_schemes() {
+        let guard = super::NetGuard::default();
         for host in [
             "localhost",
             "x.localhost.",
@@ -86,8 +57,8 @@ mod tests {
             "[::ffff:127.0.0.1]",
         ] {
             let url = format!("http://{host}/");
-            assert!(check(&url, false).await.is_err(), "{host}");
-            assert!(check(&url, true).await.is_ok(), "{host}");
+            assert!(check(&url, Some(&guard)).await.is_err(), "{host}");
+            assert!(check(&url, None).await.is_ok(), "{host}");
         }
         for url in [
             "file:///tmp/x",
@@ -97,8 +68,8 @@ mod tests {
             "data:,test",
             "devtools://x",
         ] {
-            assert!(check(url, true).await.is_err());
+            assert!(check(url, None).await.is_err());
         }
-        assert!(check("https://8.8.8.8", false).await.is_ok());
+        assert!(check("https://8.8.8.8", Some(&guard)).await.is_ok());
     }
 }

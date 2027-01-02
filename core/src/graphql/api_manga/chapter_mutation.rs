@@ -165,13 +165,8 @@ async fn load_chapter_by_id(conn: &Connection, user_id: i32, id: i32) -> Result<
     );
     let mut rows = conn
         .query(&sql, (i64::from(user_id), i64::from(id)))
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    match rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+        .await?;
+    match rows.next().await? {
         Some(row) => ChapterType::from_row(&row).map_err(Error::from),
         None => Err(Error::new(format!("Chapter not found: {id}"))),
     }
@@ -190,17 +185,10 @@ async fn load_chapters_by_ids(
         "SELECT {} FROM chapter LEFT JOIN chapteruser ON chapter.id = chapteruser.chapter AND chapteruser.user_id = ? WHERE {in_clause}",
         ChapterType::SELECT_COLUMNS
     );
-    let mut rows = conn
-        .query(&sql, [i64::from(user_id)])
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(&sql, [i64::from(user_id)]).await?;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    while let Some(row) = rows.next().await? {
         let chapter = ChapterType::from_row(&row).map_err(Error::from)?;
         if seen.insert(chapter.id) {
             out.push(chapter);
@@ -212,26 +200,11 @@ async fn load_chapters_by_ids(
 async fn load_chapter_page_counts(conn: &Connection, ids: &[i32]) -> Result<HashMap<i32, i32>> {
     let in_clause = in_i32_ids("id", ids);
     let sql = format!("SELECT id, page_count FROM chapter WHERE {in_clause}");
-    let mut rows = conn
-        .query(&sql, ())
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(&sql, ()).await?;
     let mut page_counts = HashMap::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
-        let id = i32::try_from(
-            row.get::<i64>(0)
-                .map_err(|err| Error::new(err.to_string()))?,
-        )
-        .map_err(|err| Error::new(err.to_string()))?;
-        let pc = i32::try_from(
-            row.get::<i64>(1)
-                .map_err(|err| Error::new(err.to_string()))?,
-        )
-        .map_err(|err| Error::new(err.to_string()))?;
+    while let Some(row) = rows.next().await? {
+        let id = i32::try_from(row.get::<i64>(0)?)?;
+        let pc = i32::try_from(row.get::<i64>(1)?)?;
         page_counts.insert(id, pc);
     }
     Ok(page_counts)
@@ -323,8 +296,7 @@ async fn apply_chapter_patch(
         }
         Ok(())
     })
-    .await
-    .map_err(|err| Error::new(err.to_string()))?;
+    .await?;
     Ok(())
 }
 
@@ -422,8 +394,7 @@ async fn pull_koreader_progress(
     );
     let Some(result) = service
         .check_and_pull_progress(i64::from(user_id), chapter_id)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
+        .await?
     else {
         return Ok(None);
     };
@@ -440,7 +411,7 @@ async fn pull_koreader_progress(
             ),
         )
         .await
-        .map_err(|err| Error::new(err.to_string()))?;
+        ?;
     }
     if !result.is_conflict {
         return Ok(None);
@@ -526,7 +497,7 @@ impl ChapterMutation {
                 sync,
             )
             .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            ?;
             let sql = format!(
                 "SELECT {} FROM chapter LEFT JOIN chapteruser ON chapter.id = chapteruser.chapter AND chapteruser.user_id = ? WHERE chapter.manga = ? ORDER BY chapter.source_order ASC",
                 ChapterType::SELECT_COLUMNS
@@ -534,12 +505,12 @@ impl ChapterMutation {
             let mut rows = conn
                 .query(&sql, (i64::from(user_id), i64::from(input.manga_id)))
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                ?;
             let mut chapters = Vec::new();
             while let Some(row) = rows
                 .next()
                 .await
-                .map_err(|err| Error::new(err.to_string()))?
+                ?
             {
                 chapters.push(ChapterType::from_row(&row).map_err(Error::from)?);
             }
@@ -568,8 +539,7 @@ impl ChapterMutation {
                     &input.meta.key,
                     &input.meta.value,
                 )
-                .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                .await?;
                 Ok(Some(SetChapterMetaPayload {
                     client_mutation_id: input.client_mutation_id,
                     meta: ChapterMetaType {
@@ -602,11 +572,11 @@ impl ChapterMutation {
                     ),
                 )
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                ?;
             let meta = match rows
                 .next()
                 .await
-                .map_err(|err| Error::new(err.to_string()))?
+                ?
             {
                 Some(row) => Some(ChapterMetaType::from_row(&row).map_err(Error::from)?),
                 None => None,
@@ -621,7 +591,7 @@ impl ChapterMutation {
                 ),
             )
             .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            ?;
             let chapter = load_chapter_by_id(&conn, user_id, input.chapter_id).await?;
             Ok(Some(DeleteChapterMetaPayload {
                 client_mutation_id: input.client_mutation_id,
@@ -653,7 +623,7 @@ impl ChapterMutation {
             }
             modify_chapters_metas(&conn, user_id, &meta_by_chapter_id)
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                ?;
             let all_chapter_ids: Vec<i32> = meta_by_chapter_id.keys().copied().collect();
             let all_keys: Vec<String> = all_keys_set.into_iter().collect();
             let mut updated_metas = Vec::new();
@@ -670,11 +640,11 @@ impl ChapterMutation {
                 let mut rows = conn
                     .query(&sql, params)
                     .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                    ?;
                 while let Some(row) = rows
                     .next()
                     .await
-                    .map_err(|err| Error::new(err.to_string()))?
+                    ?
                 {
                     updated_metas.push(ChapterMetaType::from_row(&row).map_err(Error::from)?);
                 }
@@ -717,11 +687,11 @@ impl ChapterMutation {
                     let mut rows = conn
                         .query(&select_sql, params.clone())
                         .await
-                        .map_err(|err| Error::new(err.to_string()))?;
+                        ?;
                     while let Some(row) = rows
                         .next()
                         .await
-                        .map_err(|err| Error::new(err.to_string()))?
+                        ?
                     {
                         deleted_metas.push(ChapterMetaType::from_row(&row).map_err(Error::from)?);
                     }
@@ -729,7 +699,7 @@ impl ChapterMutation {
                     let delete_sql = format!("DELETE FROM chaptermeta WHERE {where_clause}");
                     conn.execute(&delete_sql, params)
                         .await
-                        .map_err(|err| Error::new(err.to_string()))?;
+                        ?;
                 }
             }
             let chapters = load_chapters_by_ids(&conn, user_id, &all_chapter_ids).await?;
@@ -757,17 +727,17 @@ impl ChapterMutation {
                     [i64::from(input.chapter_id)],
                 )
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                ?;
             let (manga_id, source_id) = match rows
                 .next()
                 .await
-                .map_err(|err| Error::new(err.to_string()))?
+                ?
             {
                 Some(row) => (
                     row.get::<i64>(0)
-                        .map_err(|err| Error::new(err.to_string()))?,
+                        ?,
                     row.get::<i64>(1)
-                        .map_err(|err| Error::new(err.to_string()))?,
+                        ?,
                 ),
                 None => {
                     return Err(Error::new(format!(
@@ -777,12 +747,12 @@ impl ChapterMutation {
                 }
             };
             drop(rows);
-            let manga_id = i32::try_from(manga_id).map_err(|err| Error::new(err.to_string()))?;
+            let manga_id = i32::try_from(manga_id)?;
             let paths = ctx
                 .data::<Arc<ChapterLayout>>()?
                 .resolve(&conn, manga_id, input.chapter_id)
                 .await
-                .map_err(|err| Error::new(err.to_string()))?
+                ?
                 .ok_or_else(|| Error::new(format!("Chapter not found: {}", input.chapter_id)))?;
             let source = registry
                 .or_null(source_id)
@@ -795,7 +765,7 @@ impl ChapterMutation {
                 source.as_ref(),
             )
             .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            ?;
             let sync_conflict = pull_koreader_progress(ctx, &conn, user_id, ready.id).await?;
 
             let params = input

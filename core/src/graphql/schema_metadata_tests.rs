@@ -150,16 +150,9 @@ impl ProbeObject {
     #[graphql(deprecation = "Use value instead")]
     async fn legacy(&self, ctx: &Context<'_>) -> Result<i64> {
         let conn = db_connection(ctx).await?;
-        let mut rows = conn
-            .query("SELECT 41 + 1", ())
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
-        let row = rows
-            .next()
-            .await
-            .map_err(|err| Error::new(err.to_string()))?
-            .ok_or_else(|| Error::new("no row"))?;
-        row.get::<i64>(0).map_err(|err| Error::new(err.to_string()))
+        let mut rows = conn.query("SELECT 41 + 1", ()).await?;
+        let row = rows.next().await?.ok_or_else(|| Error::new("no row"))?;
+        row.get::<i64>(0).map_err(Error::from)
     }
 }
 

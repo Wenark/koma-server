@@ -152,16 +152,9 @@ async fn fetch_chapters_by_ids(
         "SELECT {} FROM chapter LEFT JOIN chapteruser ON chapteruser.chapter = chapter.id AND chapteruser.user_id = ? WHERE {in_clause}",
         ChapterType::SELECT_COLUMNS
     );
-    let mut rows = conn
-        .query(&sql, [i64::from(user_id)])
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(&sql, [i64::from(user_id)]).await?;
     let mut out = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    while let Some(row) = rows.next().await? {
         out.push(ChapterType::from_row(&row).map_err(Error::from)?);
     }
     Ok(out)
@@ -180,9 +173,7 @@ impl DownloadMutation {
             async {
                 let user_id = require_user_id(ctx)?;
                 let conn = db_connection(ctx).await?;
-                delete_downloaded_chapters(&conn, user_id, &input.ids, |_, _| Ok(false))
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                delete_downloaded_chapters(&conn, user_id, &input.ids, |_, _| Ok(false)).await?;
                 let chapters = fetch_chapters_by_ids(&conn, user_id, &input.ids).await?;
                 Ok(Some(DeleteDownloadedChaptersPayload {
                     client_mutation_id: input.client_mutation_id,
@@ -204,9 +195,7 @@ impl DownloadMutation {
             async {
                 let user_id = require_user_id(ctx)?;
                 let conn = db_connection(ctx).await?;
-                delete_downloaded_chapters(&conn, user_id, &[input.id], |_, _| Ok(false))
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                delete_downloaded_chapters(&conn, user_id, &[input.id], |_, _| Ok(false)).await?;
                 let chapters = fetch_chapters_by_ids(&conn, user_id, &[input.id])
                     .await?
                     .into_iter()
@@ -236,10 +225,7 @@ impl DownloadMutation {
             async {
                 let user_id = require_user_id(ctx)?;
                 let manager = ctx.data::<Arc<DownloadQueue>>()?;
-                manager
-                    .enqueue_for_user(user_id, &input.ids)
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                manager.enqueue_for_user(user_id, &input.ids).await?;
                 Ok(Some(EnqueueChapterDownloadsPayload {
                     client_mutation_id: input.client_mutation_id,
                     download_status: DownloadStatus::from(&manager.status()),
@@ -264,10 +250,7 @@ impl DownloadMutation {
             async {
                 let user_id = require_user_id(ctx)?;
                 let manager = ctx.data::<Arc<DownloadQueue>>()?;
-                manager
-                    .enqueue_for_user(user_id, &[input.id])
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                manager.enqueue_for_user(user_id, &[input.id]).await?;
                 Ok(Some(EnqueueChapterDownloadPayload {
                     client_mutation_id: input.client_mutation_id,
                     download_status: DownloadStatus::from(&manager.status()),
@@ -292,10 +275,7 @@ impl DownloadMutation {
             async {
                 let user_id = require_user_id(ctx)?;
                 let manager = ctx.data::<Arc<DownloadQueue>>()?;
-                manager
-                    .dequeue_for_user(user_id, &input.ids)
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                manager.dequeue_for_user(user_id, &input.ids).await?;
                 Ok(Some(DequeueChapterDownloadsPayload {
                     client_mutation_id: input.client_mutation_id,
                     download_status: DownloadStatus::from(&manager.status()),
@@ -320,10 +300,7 @@ impl DownloadMutation {
             async {
                 let user_id = require_user_id(ctx)?;
                 let manager = ctx.data::<Arc<DownloadQueue>>()?;
-                manager
-                    .dequeue_for_user(user_id, &[input.id])
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                manager.dequeue_for_user(user_id, &[input.id]).await?;
                 Ok(Some(DequeueChapterDownloadPayload {
                     client_mutation_id: input.client_mutation_id,
                     download_status: DownloadStatus::from(&manager.status()),
@@ -396,10 +373,7 @@ impl DownloadMutation {
             ctx,
             async {
                 let manager = ctx.data::<Arc<DownloadQueue>>()?;
-                manager
-                    .clear()
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                manager.clear().await?;
                 Ok(Some(ClearDownloaderPayload {
                     client_mutation_id: input.client_mutation_id,
                     download_status: DownloadStatus::from(&manager.status()),
@@ -424,10 +398,7 @@ impl DownloadMutation {
             ctx,
             async {
                 let manager = ctx.data::<Arc<DownloadQueue>>()?;
-                manager
-                    .reorder_by_id(input.chapter_id, input.to)
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                manager.reorder_by_id(input.chapter_id, input.to).await?;
                 Ok(Some(ReorderChapterDownloadPayload {
                     client_mutation_id: input.client_mutation_id,
                     download_status: DownloadStatus::from(&manager.status()),
@@ -460,10 +431,7 @@ impl DownloadMutation {
                         to: r.to,
                     })
                     .collect();
-                manager
-                    .reorder(&reorders)
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                manager.reorder(&reorders).await?;
                 Ok(Some(ReorderChapterDownloadPayload {
                     client_mutation_id: input.client_mutation_id,
                     download_status: DownloadStatus::from(&manager.status()),

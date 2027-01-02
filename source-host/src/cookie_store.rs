@@ -1,7 +1,10 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Mutex, MutexGuard};
+use std::thread::JoinHandle;
 
 use cookie_store::{CookieDomain, CookieExpiration, CookieStore, RawCookie};
 use reqwest::header::HeaderValue;
@@ -21,6 +24,119 @@ struct State {
     agents: HashMap<String, String>,
 }
 
+enum PersistCommand {
+    Save(Snapshot),
+    SaveSync(Snapshot, SyncSender<Result<(), SourceError>>),
+    Clear(SyncSender<Result<(), SourceError>>),
+    Shutdown,
+}
+
+struct CookieSaver {
+    tx: Sender<PersistCommand>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl CookieSaver {
+    fn spawn(path: PathBuf) -> Result<Self, SourceError> {
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("koma-cookie-saver".to_owned())
+            .spawn(move || run_saver(&path, &rx))
+            .map_err(error)?;
+        Ok(Self {
+            tx,
+            worker: Some(worker),
+        })
+    }
+
+    fn enqueue_save(&self, snapshot: Snapshot) {
+        let _ = self.tx.send(PersistCommand::Save(snapshot));
+    }
+
+    fn save_sync(&self, snapshot: Snapshot) -> Result<(), SourceError> {
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        self.tx
+            .send(PersistCommand::SaveSync(snapshot, ack_tx))
+            .map_err(error)?;
+        ack_rx.recv().map_err(error)?
+    }
+
+    fn clear_sync(&self) -> Result<(), SourceError> {
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        self.tx.send(PersistCommand::Clear(ack_tx)).map_err(error)?;
+        ack_rx.recv().map_err(error)?
+    }
+}
+
+impl Drop for CookieSaver {
+    fn drop(&mut self) {
+        let _ = self.tx.send(PersistCommand::Shutdown);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn write_snapshot(path: &Path, snapshot: &Snapshot) -> Result<(), SourceError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(error)?;
+    let file = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
+    serde_json::to_writer(file.as_file(), snapshot).map_err(error)?;
+    file.persist(path).map_err(error)?;
+    Ok(())
+}
+
+fn remove_cookie_file(path: &Path) -> Result<(), SourceError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(error(err)),
+    }
+}
+
+fn run_saver(path: &Path, rx: &Receiver<PersistCommand>) {
+    let mut pending = rx.recv().ok();
+    while let Some(cmd) = pending.take() {
+        match cmd {
+            PersistCommand::Save(mut latest) => loop {
+                match rx.try_recv() {
+                    Ok(PersistCommand::Save(newer)) => latest = newer,
+                    Ok(other) => {
+                        if matches!(other, PersistCommand::Clear(_)) {
+                            pending = Some(other);
+                            break;
+                        }
+                        if let Err(err) = write_snapshot(path, &latest) {
+                            eprintln!("{err}");
+                        }
+                        pending = Some(other);
+                        break;
+                    }
+                    Err(_) => {
+                        if let Err(err) = write_snapshot(path, &latest) {
+                            eprintln!("{err}");
+                        }
+                        pending = rx.recv().ok();
+                        break;
+                    }
+                }
+            },
+            PersistCommand::SaveSync(snapshot, ack) => {
+                let _ = ack.send(write_snapshot(path, &snapshot));
+                pending = rx.recv().ok();
+            }
+            PersistCommand::Clear(ack) => {
+                let _ = ack.send(remove_cookie_file(path));
+                pending = rx.recv().ok();
+            }
+            PersistCommand::Shutdown => break,
+        }
+    }
+}
+
 tokio::task_local! {
     static REQUEST_GENERATION: u64;
 }
@@ -28,7 +144,7 @@ tokio::task_local! {
 pub(super) struct Store {
     generation: AtomicU64,
     state: Mutex<State>,
-    path: Option<PathBuf>,
+    saver: Option<CookieSaver>,
 }
 
 fn error(err: impl std::fmt::Display) -> SourceError {
@@ -83,21 +199,11 @@ impl State {
         Ok(())
     }
 
-    fn save(&self, path: Option<&Path>) -> Result<(), SourceError> {
-        let Some(path) = path else { return Ok(()) };
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(parent).map_err(error)?;
-        let file = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
-        let snapshot = Snapshot {
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
             cookies: self.jar.iter_unexpired().map(export).collect(),
             user_agents: self.agents.clone(),
-        };
-        serde_json::to_writer(file.as_file(), &snapshot).map_err(error)?;
-        file.persist(path).map_err(error)?;
-        Ok(())
+        }
     }
 }
 
@@ -115,10 +221,14 @@ impl Store {
                 Err(e) => return Err(error(e)),
             }
         }
+        let saver = match path {
+            Some(path) => Some(CookieSaver::spawn(path)?),
+            None => None,
+        };
         Ok(Self {
             generation: AtomicU64::default(),
             state: Mutex::new(state),
-            path,
+            saver,
         })
     }
 
@@ -152,12 +262,18 @@ impl Store {
     }
 
     pub fn import(&self, generation: u64, cookies: &[Cookie]) -> Result<(), SourceError> {
-        let mut state = self.lock();
-        if self.generation() != generation {
-            return Ok(());
+        let snapshot = {
+            let mut state = self.lock();
+            if self.generation() != generation {
+                return Ok(());
+            }
+            state.import(cookies)?;
+            self.saver.as_ref().map(|_| state.snapshot())
+        };
+        if let (Some(saver), Some(snapshot)) = (&self.saver, snapshot) {
+            saver.save_sync(snapshot)?;
         }
-        state.import(cookies)?;
-        state.save(self.path.as_deref())
+        Ok(())
     }
 
     pub fn agent(&self, host: &str) -> Option<String> {
@@ -176,35 +292,40 @@ impl Store {
         }
         HeaderValue::from_str(agent).map_err(error)?;
         let host = host.to_ascii_lowercase();
-        let mut state = self.lock();
-        if self.generation() != generation
-            || self.stale()
-            || state
-                .agents
-                .get(&host)
-                .is_some_and(|value| !overwrite || value == agent)
-        {
-            return Ok(());
+        let snapshot = {
+            let mut state = self.lock();
+            if self.generation() != generation
+                || self.stale()
+                || state
+                    .agents
+                    .get(&host)
+                    .is_some_and(|value| !overwrite || value == agent)
+            {
+                return Ok(());
+            }
+            if state.agents.len() >= 512
+                && !state.agents.contains_key(&host)
+                && let Some(key) = state.agents.keys().next().cloned()
+            {
+                state.agents.remove(&key);
+            }
+            state.agents.insert(host, agent.to_owned());
+            self.saver.as_ref().map(|_| state.snapshot())
+        };
+        if let (Some(saver), Some(snapshot)) = (&self.saver, snapshot) {
+            saver.save_sync(snapshot)?;
         }
-        if state.agents.len() >= 512
-            && !state.agents.contains_key(&host)
-            && let Some(key) = state.agents.keys().next().cloned()
-        {
-            state.agents.remove(&key);
-        }
-        state.agents.insert(host, agent.to_owned());
-        state.save(self.path.as_deref())
+        Ok(())
     }
 
     pub fn clear(&self) -> Result<(), SourceError> {
-        let mut state = self.lock();
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        *state = State::default();
-        if let Some(path) = &self.path
-            && let Err(e) = std::fs::remove_file(path)
-            && e.kind() != std::io::ErrorKind::NotFound
         {
-            return Err(error(e));
+            let mut state = self.lock();
+            self.generation.fetch_add(1, Ordering::AcqRel);
+            *state = State::default();
+        }
+        if let Some(saver) = &self.saver {
+            saver.clear_sync()?;
         }
         Ok(())
     }
@@ -218,31 +339,60 @@ impl Store {
 
 impl reqwest::cookie::CookieStore for Store {
     fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
-        let mut state = self.lock();
-        if self.stale() {
-            return;
-        }
-        for header in headers {
-            if let Ok(value) = std::str::from_utf8(header.as_bytes()) {
-                let _ = state.jar.parse(value, url);
+        let snapshot = {
+            let mut state = self.lock();
+            if self.stale() {
+                return;
             }
-        }
-        if let Err(e) = state.save(self.path.as_deref()) {
-            eprintln!("{e}");
+            let mut parsed = false;
+            for header in headers {
+                if let Ok(value) = std::str::from_utf8(header.as_bytes())
+                    && state.jar.parse(value, url).is_ok()
+                {
+                    parsed = true;
+                }
+            }
+            if !parsed {
+                return;
+            }
+            self.saver.as_ref().map(|_| state.snapshot())
+        };
+        if let (Some(saver), Some(snapshot)) = (&self.saver, snapshot) {
+            saver.enqueue_save(snapshot);
         }
     }
 
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {
-        let value = self
-            .lock()
-            .jar
-            .get_request_values(url)
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let mut value = String::new();
+        for (name, content) in self.lock().jar.get_request_values(url) {
+            if !value.is_empty() {
+                value.push_str("; ");
+            }
+            write!(value, "{name}={content}").ok()?;
+        }
         if value.is_empty() {
             return None;
         }
         HeaderValue::from_str(&value).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn async_cookie_saves_flush_on_drop_and_clear_removes_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cookies.json");
+        let url = Url::parse("https://example.org/").unwrap();
+        {
+            let store = Store::load(Some(path.clone())).unwrap();
+            store.add_cookie_str("sid=abc123; Path=/", &url);
+        }
+        let reloaded = Store::load(Some(path.clone())).unwrap();
+        assert_eq!(reloaded.export(Some(&url)).len(), 1);
+        reloaded.clear().unwrap();
+        assert!(!path.exists());
     }
 }

@@ -50,6 +50,10 @@ struct TestMutation;
 
 #[Object]
 impl TestMutation {
+    async fn change(&self, value: String) -> String {
+        value
+    }
+
     async fn upload_test(&self, ctx: &Context<'_>, file: Upload) -> async_graphql::Result<String> {
         tokio::task::yield_now().await;
         let gql_ctx = gql_context(ctx)?;
@@ -127,7 +131,7 @@ async fn spawn_test_server(
 #[tokio::test]
 async fn placeholder_app_schema_router_handles_json_post() {
     let db = test_db().await;
-    let router = graphql_router(build_schema(), db, default_config(), "secret".to_owned());
+    let router = graphql_router(build_schema(), db, default_config(), "secret".to_owned()).unwrap();
     let addr = spawn_router(router).await;
     let client = reqwest::Client::new();
     let resp = client
@@ -617,13 +621,13 @@ async fn ws_session_drop_cancels_active_subscriptions() {
                         .on_upgrade(move |socket| async move {
                             let task = tokio::spawn(super::ws::run_ws_session(
                                 socket,
-                                headers,
                                 state,
                                 protocol,
                                 super::auth::UserType::Admin {
                                     id: 1,
                                     roles: vec![],
                                 },
+                                None,
                             ));
                             let rx = cancel_rx.lock().await.take();
                             if let Some(rx) = rx {
@@ -722,9 +726,10 @@ async fn ws_closes_with_1001_on_shutdown() {
     let addr = listener.local_addr().unwrap();
     let shutdown_token = token.clone();
     let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, router)
+        axum::serve(listener, router)
             .with_graceful_shutdown(shutdown_token.cancelled_owned())
-            .await;
+            .await
+            .unwrap();
     });
 
     let mut req = format!("ws://{addr}/api/graphql")
@@ -754,7 +759,168 @@ async fn ws_closes_with_1001_on_shutdown() {
         }
         other => panic!("expected Close(1001), got {other:?}"),
     }
-    let _ = tokio::time::timeout(Duration::from_secs(2), server)
+    tokio::time::timeout(Duration::from_secs(2), server)
         .await
-        .expect("server should finish graceful shutdown");
+        .expect("server should finish graceful shutdown")
+        .expect("server task should not panic");
+}
+
+#[tokio::test]
+async fn ws_session_does_not_panic_when_writer_exits_first() {
+    let token = tokio_util::sync::CancellationToken::new();
+    let db = test_db().await;
+    let schema = Schema::build(TestQuery, TestMutation, TestSubscription).finish();
+    let storage = TemporaryFileStorage::new().unwrap();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let done_tx = Arc::new(std::sync::Mutex::new(Some(done_tx)));
+    let state = crate::graphql::http::GraphQLState {
+        schema,
+        db,
+        config: default_config(),
+        jwt_secret: "secret".to_owned(),
+        file_storage: storage,
+        sources: None,
+        trackers: None,
+        shutdown: token.clone(),
+    };
+    let done_clone = Arc::clone(&done_tx);
+    let router = axum::Router::new().route(
+        "/api/graphql",
+        axum::routing::get(
+            move |ws: axum::extract::WebSocketUpgrade, headers: axum::http::HeaderMap| {
+                let st = state.clone();
+                let done_clone = Arc::clone(&done_clone);
+                async move {
+                    let protocol = negotiate_protocol(&headers);
+                    ws.protocols([PROTOCOL_GRAPHQL_TRANSPORT_WS, PROTOCOL_GRAPHQL_WS])
+                        .on_upgrade(move |socket| async move {
+                            let result = tokio::spawn(super::ws::run_ws_session(
+                                socket,
+                                st,
+                                protocol,
+                                super::auth::UserType::Admin {
+                                    id: 1,
+                                    roles: vec![],
+                                },
+                                None,
+                            ))
+                            .await;
+                            assert!(result.is_ok(), "ws session panicked: {result:?}");
+                            let done_tx = done_clone.lock().unwrap().take();
+                            if let Some(tx) = done_tx {
+                                let _ = tx.send(());
+                            }
+                        })
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shutdown_token = token.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(shutdown_token.cancelled_owned())
+            .await
+            .unwrap();
+    });
+
+    let mut req = format!("ws://{addr}/api/graphql")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        HeaderValue::from_static(PROTOCOL_GRAPHQL_TRANSPORT_WS),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    ws.send(WsMessage::Text(
+        json!({ "type": "connection_init" }).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let _ = ws.next().await.unwrap().unwrap();
+    ws.send(WsMessage::Text(
+        json!({
+            "id": "1",
+            "type": "subscribe",
+            "payload": { "query": "subscription { ticks(count: 200) }" }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    drop(ws);
+    tokio::time::timeout(Duration::from_secs(2), done_rx)
+        .await
+        .expect("ws session should finish")
+        .expect("ws session should not panic");
+    token.cancel();
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("server should shut down")
+        .expect("server task should not panic");
+}
+
+#[tokio::test]
+async fn http_get_checks_only_the_selected_operation() {
+    let (addr, _, _) = spawn_test_server(default_config()).await;
+    let url = format!("http://{addr}/api/graphql");
+    let client = reqwest::Client::new();
+    let mutation = r#"mutation { change(value: "done") }"#;
+    let mixed = "query Read { ping } mutation Write($v: String!) { change(value: $v) }";
+    for (query, name, status) in [
+        ("{ ping }", None, 200),
+        (mutation, None, 403),
+        (mixed, Some("Read"), 200),
+        (mixed, Some("Write"), 403),
+        (mixed, Some("Missing"), 400),
+        (mixed, None, 400),
+    ] {
+        let mut request = client.get(&url).query(&[("query", query)]);
+        if let Some(name) = name {
+            request = request.query(&[("operationName", name)]);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), status);
+        if status == 200 {
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["data"]["ping"],
+                "pong"
+            );
+        }
+    }
+    let response = client
+        .post(url)
+        .json(&json!({"query":mutation}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["data"]["change"],
+        "done"
+    );
+}
+
+#[tokio::test]
+async fn http_truncated_multipart_returns_400_and_cleans_up() {
+    let (addr, _, storage) = spawn_test_server(default_config()).await;
+    let client = reqwest::Client::new();
+    let boundary = "----KomaTruncated";
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"operations\"\r\n\r\n{{\"query\":\"mutation($file: Upload!) {{ uploadTest(file: $file) }}\",\"variables\":{{\"file\":null}}}}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"map\"\r\n\r\n{{\"0\":[\"variables.file\"]}}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"0\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\npartial-body-without-closing-boundary"
+    );
+    let resp = client
+        .post(format!("http://{addr}/api/graphql"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    assert_eq!(std::fs::read_dir(storage.folder()).unwrap().count(), 0);
 }

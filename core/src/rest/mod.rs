@@ -17,8 +17,6 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 
 use crate::chapter;
 use crate::config::ServerConfig;
@@ -156,24 +154,7 @@ pub(crate) fn flag(query: &HashMap<String, String>, name: &str) -> bool {
 }
 
 fn basic_credentials_valid(deps: &RestDeps, headers: &HeaderMap) -> bool {
-    let Some(encoded) =
-        header_value(headers, AUTHORIZATION).and_then(|value| value.strip_prefix("Basic "))
-    else {
-        return false;
-    };
-    let Ok(bytes) = STANDARD.decode(encoded) else {
-        return false;
-    };
-    let Ok(credentials) = String::from_utf8(bytes) else {
-        return false;
-    };
-    let Some((username, password)) = credentials.split_once(':') else {
-        return false;
-    };
-    let expected_user = deps.config.get_json("authUsername");
-    let expected_password = deps.config.get_json("authPassword");
-    expected_user.as_ref().and_then(|value| value.as_str()) == Some(username)
-        && expected_password.as_ref().and_then(|value| value.as_str()) == Some(password)
+    crate::server::basic_valid(&deps.config, headers)
 }
 
 async fn resolved_user(

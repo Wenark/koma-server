@@ -108,7 +108,7 @@ fn read_archive_page(archive: &Path, index: i32) -> Result<Vec<u8>, Error> {
     let file = fs::File::open(archive).map_err(|error| Error::Storage(error.to_string()))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|error| Error::Storage(error.to_string()))?;
     let (_, name) = zip_image_entries(&mut zip)
-        .map_err(Error::Storage)?
+        .map_err(|error| Error::Storage(error.to_string()))?
         .into_iter()
         .nth(position)
         .ok_or(Error::Invalid("image index out of bounds"))?;

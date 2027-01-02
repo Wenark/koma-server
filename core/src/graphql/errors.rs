@@ -83,10 +83,12 @@ pub(crate) fn nullable_field<T>(ctx: &Context<'_>, result: Result<Option<T>>) ->
 pub(crate) fn missing_variable_errors(
     document: &async_graphql::parser::types::ExecutableDocument,
     provided: &Variables,
+    selected: Option<&str>,
 ) -> Vec<ServerError> {
     document
         .operations
         .iter()
+        .filter(|(name, _)| selected.is_none_or(|op| name.is_some_and(|name| name.as_str() == op)))
         .flat_map(|(_, operation)| operation.node.variable_definitions.iter())
         .filter(|definition| {
             !definition.node.var_type.node.nullable && definition.node.default_value.is_none()

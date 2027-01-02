@@ -99,6 +99,19 @@ pub(crate) async fn persist_wasm_extensions(
     .await
 }
 
+pub(crate) async fn persist_wasm_activation(
+    conn: &Connection,
+    pkg_name: String,
+    extensions: crate::source::WasmExtensions,
+) -> turso::Result<()> {
+    conn.write_raw("persist_wasm_activation", move |conn| {
+        Box::pin(async move {
+            crate::source::persist_wasm_activation(conn, &pkg_name, &extensions).await
+        })
+    })
+    .await
+}
+
 async fn checkpoint(conn: &RawConnection) -> turso::Result<()> {
     let mut rows = conn.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
     let busy = rows

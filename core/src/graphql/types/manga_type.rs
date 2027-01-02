@@ -189,9 +189,7 @@ impl MangaType {
 
 async fn load_manga_extra_for_ctx(ctx: &Context<'_>, manga_id: i32) -> Result<MangaExtra> {
     let conn = db_connection(ctx).await?;
-    let mut map = load_manga_extras(&conn, &[manga_id])
-        .await
-        .map_err(|err| async_graphql::Error::new(err.to_string()))?;
+    let mut map = load_manga_extras(&conn, &[manga_id]).await?;
     Ok(map.remove(&manga_id).unwrap_or_default())
 }
 
@@ -292,10 +290,7 @@ impl MangaType {
             title: Some(self.title.clone()),
             ..SManga::default()
         };
-        let update = source
-            .manga_update(smanga, Vec::new(), true, false)
-            .await
-            .map_err(|err| async_graphql::Error::new(err.to_string()))?;
+        let update = source.manga_update(smanga, Vec::new(), true, false).await?;
         let Some(related) = update.related else {
             return Ok(None);
         };
@@ -308,9 +303,7 @@ impl MangaType {
             mangas: related,
             has_next_page: false,
         };
-        let manga_ids = insert_or_update(&conn, self.source_id.value(), &page)
-            .await
-            .map_err(|err| async_graphql::Error::new(err.to_string()))?;
+        let manga_ids = insert_or_update(&conn, self.source_id.value(), &page).await?;
         if manga_ids.is_empty() {
             return Ok(Some(Vec::new()));
         }
@@ -319,16 +312,9 @@ impl MangaType {
             "SELECT {} FROM manga LEFT JOIN mangauser ON manga.id = mangauser.manga AND mangauser.user_id = ? WHERE {in_clause}",
             Self::SELECT_COLUMNS
         );
-        let mut rows = conn
-            .query(&sql, [i64::from(user_id)])
-            .await
-            .map_err(|err| async_graphql::Error::new(err.to_string()))?;
+        let mut rows = conn.query(&sql, [i64::from(user_id)]).await?;
         let mut by_id = HashMap::new();
-        while let Some(row) = rows
-            .next()
-            .await
-            .map_err(|err| async_graphql::Error::new(err.to_string()))?
-        {
+        while let Some(row) = rows.next().await? {
             let manga = Self::from_row(&row).map_err(async_graphql::Error::from)?;
             by_id.insert(manga.id, manga);
         }

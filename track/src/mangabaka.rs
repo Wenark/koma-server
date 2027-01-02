@@ -4,12 +4,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Mutex, PoisonError};
 
 use crate::date;
 use crate::http::{HttpBody, HttpClient, HttpMethod, HttpRequest, form_body, query_param};
 use crate::model::{Track, TrackSearch};
 use crate::num::{is_one, java_double_to_string, to_int};
+use crate::pkce::PkceStore;
 use crate::preferences::TrackerPreferences;
 use crate::{DeletableTracker, TrackError, TrackResult, Tracker, extract_token};
 
@@ -634,8 +635,7 @@ pub fn into_search_item(track_id: i32, item: MangaBakaItem) -> TrackSearch {
 }
 
 pub fn parse_search_result(track_id: i32, body: &str) -> TrackResult<Vec<TrackSearch>> {
-    let parsed: RawMangaBakaSearchResult =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawMangaBakaSearchResult = serde_json::from_str(body)?;
     Ok(parsed
         .data
         .into_iter()
@@ -644,20 +644,17 @@ pub fn parse_search_result(track_id: i32, body: &str) -> TrackResult<Vec<TrackSe
 }
 
 pub fn parse_item_result(body: &str) -> TrackResult<MangaBakaItem> {
-    let parsed: RawMangaBakaItemResult =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawMangaBakaItemResult = serde_json::from_str(body)?;
     Ok(MangaBakaItem::from(parsed.data))
 }
 
 pub fn parse_list_result(body: &str) -> TrackResult<MangaBakaListEntry> {
-    let parsed: MangaBakaListResult =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: MangaBakaListResult = serde_json::from_str(body)?;
     Ok(parsed.data)
 }
 
 pub fn parse_user_profile(body: &str) -> TrackResult<MangaBakaUserProfile> {
-    let parsed: MangaBakaUserProfileResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: MangaBakaUserProfileResponse = serde_json::from_str(body)?;
     Ok(parsed.data)
 }
 
@@ -690,12 +687,14 @@ pub fn build_library_track(
     Ok(track)
 }
 
+const LOGIN_LOCK_STRIPES: usize = 64;
+
 pub struct MangaBaka {
     id: i32,
     http: HttpClient,
     preferences: TrackerPreferences,
-    code_verifier: Mutex<String>,
-    login_mutexes: Mutex<HashMap<i32, Arc<tokio::sync::Mutex<()>>>>,
+    pkce: PkceStore,
+    login_mutexes: Box<[tokio::sync::Mutex<()>; LOGIN_LOCK_STRIPES]>,
     login_codes: Mutex<HashMap<i32, String>>,
 }
 
@@ -706,34 +705,20 @@ impl MangaBaka {
             id,
             http,
             preferences,
-            code_verifier: Mutex::new(String::new()),
-            login_mutexes: Mutex::new(HashMap::new()),
+            pkce: PkceStore::new(),
+            login_mutexes: Box::new(std::array::from_fn(|_| tokio::sync::Mutex::new(()))),
             login_codes: Mutex::new(HashMap::new()),
         }
     }
 
-    pub fn begin_auth(&self) -> String {
-        let verifier = generate_code_verifier().unwrap_or_default();
-        if let Ok(mut stored) = self.code_verifier.lock() {
-            (*stored).clone_from(&verifier);
-        }
-        authorize_url(&verifier)
+    pub fn begin_auth(&self) -> TrackResult<String> {
+        let (state, verifier) = self.pkce.issue(generate_code_verifier)?;
+        Ok(format!("{}&state={state}", authorize_url(&verifier)))
     }
 
-    fn stored_verifier(&self) -> String {
-        self.code_verifier
-            .lock()
-            .map_or_else(|_| String::new(), |value| value.clone())
-    }
-
-    fn login_mutex(&self, user_id: i32) -> Arc<tokio::sync::Mutex<()>> {
-        if let Ok(mut map) = self.login_mutexes.lock() {
-            return Arc::clone(
-                map.entry(user_id)
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            );
-        }
-        Arc::new(tokio::sync::Mutex::new(()))
+    fn login_mutex(&self, user_id: i32) -> &tokio::sync::Mutex<()> {
+        let stripe = (user_id.unsigned_abs() as usize) % LOGIN_LOCK_STRIPES;
+        &self.login_mutexes[stripe]
     }
 
     pub fn load_oauth(&self, user_id: i32) -> Option<MangaBakaOAuth> {
@@ -748,6 +733,13 @@ impl MangaBaka {
         let encoded = oauth.map(MangaBakaOAuth::to_json);
         self.preferences
             .set_track_token(user_id, self.id, encoded.as_deref());
+    }
+
+    fn try_save_oauth(&self, user_id: i32, oauth: Option<&MangaBakaOAuth>) -> TrackResult<()> {
+        let encoded = oauth.map(MangaBakaOAuth::to_json);
+        self.preferences
+            .try_set_track_token(user_id, self.id, encoded.as_deref())
+            .map_err(TrackError::from)
     }
 
     async fn auth_headers(&self, user_id: i32) -> TrackResult<Vec<(String, String)>> {
@@ -788,7 +780,7 @@ impl MangaBaka {
         let refreshed = MangaBakaOAuth::from_json(&response.body).ok_or_else(|| {
             TrackError::TokenRefreshFailed("Failed to parse refreshed token".to_owned())
         })?;
-        self.save_oauth(user_id, Some(&refreshed));
+        self.try_save_oauth(user_id, Some(&refreshed))?;
         Ok(refreshed)
     }
 
@@ -894,17 +886,31 @@ impl MangaBaka {
     }
 
     pub async fn login_with_code(&self, user_id: i32, auth_code: &str) -> TrackResult<()> {
-        let mutex = self.login_mutex(user_id);
-        let _guard = mutex.lock().await;
-        if let Ok(codes) = self.login_codes.lock()
-            && codes.get(&user_id).map(String::as_str) == Some(auth_code)
+        self.login_with_code_and_state(user_id, auth_code, None)
+            .await
+    }
+
+    async fn login_with_code_and_state(
+        &self,
+        user_id: i32,
+        auth_code: &str,
+        state: Option<&str>,
+    ) -> TrackResult<()> {
+        let _guard = self.login_mutex(user_id).lock().await;
+        if self
+            .login_codes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&user_id)
+            .map(String::as_str)
+            == Some(auth_code)
             && self.is_logged_in(user_id)
         {
             return Ok(());
         }
-        let verifier = self.stored_verifier();
+        let verifier = self.pkce.take(state)?;
         let oauth = self.access_token(auth_code, &verifier).await?;
-        self.save_oauth(user_id, Some(&oauth));
+        self.try_save_oauth(user_id, Some(&oauth))?;
         let profile = self.current_user(user_id).await?;
         let score_type = match profile.rating_steps {
             1 => STEP_1,
@@ -919,16 +925,17 @@ impl MangaBaka {
             }
         };
         self.preferences
-            .set_score_type(user_id, self.id, score_type);
+            .try_set_score_type(user_id, self.id, score_type)?;
         let username = profile
             .nickname
             .as_deref()
             .or(profile.preferred_username.as_deref())
             .unwrap_or(&profile.id);
-        self.save_credentials(user_id, username, &oauth.access_token);
-        if let Ok(mut codes) = self.login_codes.lock() {
-            codes.insert(user_id, auth_code.to_owned());
-        }
+        self.try_save_credentials(user_id, username, &oauth.access_token)?;
+        self.login_codes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(user_id, auth_code.to_owned());
         Ok(())
     }
 }
@@ -1103,12 +1110,20 @@ impl Tracker for MangaBaka {
     }
 
     fn auth_url(&self) -> Option<String> {
-        Some(self.begin_auth())
+        match self.begin_auth() {
+            Ok(url) => Some(url),
+            Err(error) => {
+                eprintln!("Failed to generate {} auth URL: {error}", self.name());
+                None
+            }
+        }
     }
 
     async fn auth_callback(&self, user_id: i32, url: &str) -> TrackResult<()> {
         let code = extract_token(url, "code").ok_or_else(|| TrackError::io("cannot find token"))?;
-        self.login_with_code(user_id, &code).await
+        let state = extract_token(url, "state");
+        self.login_with_code_and_state(user_id, &code, state.as_deref())
+            .await
     }
 
     async fn login_impl(&self, user_id: i32, _username: &str, password: &str) -> TrackResult<()> {
@@ -1119,9 +1134,10 @@ impl Tracker for MangaBaka {
         self.preferences
             .set_track_credentials(user_id, self.id, "", "");
         self.save_oauth(user_id, None);
-        if let Ok(mut codes) = self.login_codes.lock() {
-            codes.remove(&user_id);
-        }
+        self.login_codes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&user_id);
         std::future::ready(Ok(()))
     }
 }
@@ -1134,6 +1150,8 @@ impl DeletableTracker for MangaBaka {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::MemoryStore;
 
@@ -1527,5 +1545,20 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, TrackError::io("cannot find token"));
+    }
+
+    #[test]
+    fn second_auth_url_does_not_invalidate_first_attempt() {
+        let tracker = make_tracker();
+        let first_url = tracker.auth_url().unwrap();
+        let second_url = tracker.auth_url().unwrap();
+        let first_state = extract_token(&first_url, "state").unwrap();
+        let first_challenge = extract_token(&first_url, "code_challenge").unwrap();
+        let second_state = extract_token(&second_url, "state").unwrap();
+        assert_ne!(first_state, second_state);
+
+        let verifier = tracker.pkce.take(Some(&first_state)).unwrap();
+        assert_eq!(code_challenge_s256(&verifier), first_challenge);
+        assert!(tracker.pkce.take(Some(&first_state)).is_err());
     }
 }

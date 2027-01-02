@@ -331,6 +331,13 @@ impl Kitsu {
             .set_track_token(user_id, self.id, Some(&token));
     }
 
+    fn try_save_token(&self, user_id: i32, oauth: Option<&KitsuOAuth>) -> TrackResult<()> {
+        let token = oauth.map_or_else(|| "null".to_owned(), KitsuOAuth::to_json);
+        self.preferences
+            .try_set_track_token(user_id, self.id, Some(&token))
+            .map_err(TrackError::from)
+    }
+
     async fn auth_headers(&self, user_id: i32) -> TrackResult<Vec<(String, String)>> {
         let mut oauth = self
             .restore_token(user_id)
@@ -345,7 +352,7 @@ impl Kitsu {
             if response.is_success() {
                 let refreshed = KitsuOAuth::from_json(&response.body)
                     .ok_or_else(|| TrackError::message("cannot parse token response"))?;
-                self.save_token(user_id, Some(&refreshed));
+                self.try_save_token(user_id, Some(&refreshed))?;
                 oauth = refreshed;
             }
         }
@@ -365,8 +372,7 @@ impl Kitsu {
         let request =
             add_request(track, &tracker_user)?.with_headers(self.auth_headers(user_id).await?);
         let body = self.http.execute_success(&request).await?;
-        let parsed: RawKitsuAddResponse =
-            serde_json::from_str(&body).map_err(|error| TrackError::message(error.to_string()))?;
+        let parsed: RawKitsuAddResponse = serde_json::from_str(&body)?;
         track.library_id = Some(parsed.data.id);
         Ok(())
     }
@@ -396,8 +402,7 @@ impl Kitsu {
         }
         let key_request = algolia_key_request().with_headers(self.auth_headers(user_id).await?);
         let key_body = self.http.execute_success(&key_request).await?;
-        let parsed: RawKitsuAlgoliaKeyResponse = serde_json::from_str(&key_body)
-            .map_err(|error| TrackError::message(error.to_string()))?;
+        let parsed: RawKitsuAlgoliaKeyResponse = serde_json::from_str(&key_body)?;
         let key = parsed.media.key;
         *self.algolia_key.write().await = Some((key.clone(), Instant::now()));
         Ok(key)
@@ -451,8 +456,7 @@ impl Kitsu {
     pub async fn current_user(&self, user_id: i32) -> TrackResult<String> {
         let request = current_user_request().with_headers(self.auth_headers(user_id).await?);
         let body = self.http.execute_success(&request).await?;
-        let parsed: RawKitsuCurrentUserResponse =
-            serde_json::from_str(&body).map_err(|error| TrackError::message(error.to_string()))?;
+        let parsed: RawKitsuCurrentUserResponse = serde_json::from_str(&body)?;
         parsed
             .data
             .into_iter()
@@ -463,8 +467,7 @@ impl Kitsu {
 }
 
 pub(crate) fn parse_algolia(body: &str) -> TrackResult<Vec<TrackSearch>> {
-    let parsed: RawKitsuAlgoliaResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawKitsuAlgoliaResponse = serde_json::from_str(body)?;
     let offset = date::local_offset_seconds(date::now_millis());
     let mut results = Vec::with_capacity(parsed.hits.len());
     for hit in parsed.hits {
@@ -504,8 +507,7 @@ fn algolia_hit_into_search(hit: RawKitsuAlgoliaHit, offset_seconds: i32) -> Trac
 }
 
 pub(crate) fn parse_list(body: &str, offset_seconds: i32) -> TrackResult<Option<Track>> {
-    let parsed: RawKitsuListResponse =
-        serde_json::from_str(body).map_err(|error| TrackError::message(error.to_string()))?;
+    let parsed: RawKitsuListResponse = serde_json::from_str(body)?;
     let Some(user_data) = parsed.data.into_iter().next() else {
         return Ok(None);
     };
@@ -688,9 +690,9 @@ impl Tracker for Kitsu {
 
     async fn login_impl(&self, user_id: i32, username: &str, password: &str) -> TrackResult<()> {
         let token = self.login_credentials(username, password).await?;
-        self.save_token(user_id, Some(&token));
+        self.try_save_token(user_id, Some(&token))?;
         let kitsu_user_id = self.current_user(user_id).await?;
-        self.save_credentials(user_id, username, &kitsu_user_id);
+        self.try_save_credentials(user_id, username, &kitsu_user_id)?;
         Ok(())
     }
 

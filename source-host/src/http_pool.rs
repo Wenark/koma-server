@@ -14,7 +14,11 @@ pub fn shared_http_client() -> Result<&'static Client, reqwest::Error> {
 }
 
 pub(crate) fn solver_http_client() -> Result<&'static Client, reqwest::Error> {
-    pooled_client(&SOLVER_HTTP, std::convert::identity)
+    pooled_client(&SOLVER_HTTP, |builder| {
+        builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+    })
 }
 
 fn pooled_client(

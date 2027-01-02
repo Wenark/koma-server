@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use async_graphql::{Context, Error, Object, Result};
+use async_graphql::{Context, Object, Result};
 
 use crate::graphql::context::{db_connection, require_user_id};
 use crate::graphql::directives::RequireAuth;
@@ -31,10 +31,7 @@ impl KoreaderSyncQueryRoot {
             &runtime.downloads_root,
             &runtime.os_name,
         );
-        let status = service
-            .get_status(i64::from(user_id))
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        let status = service.get_status(i64::from(user_id)).await?;
         Ok(KoSyncStatusPayload {
             is_logged_in: status.is_logged_in,
             server_address: status.server_address,

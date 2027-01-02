@@ -14,15 +14,14 @@ use super::{Result, WebViewError, guard, session::Tab, string};
 const BODY_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const SESSION_BYTES: usize = 16 * 1024 * 1024;
 
-pub(super) fn terminal(event: &Value, allow_private: bool) -> bool {
+pub(super) fn terminal(event: &Value, policy: Option<&crate::net_guard::NetGuard>) -> bool {
     match event["method"].as_str() {
         Some("Inspector.targetCrashed" | "Inspector.detached") => true,
-        Some("Network.responseReceived") if !allow_private => {
-            guard::blocked_peer(&event["params"]["response"])
+        Some("Network.responseReceived") => {
+            policy.is_some_and(|guard| guard::blocked_peer(&event["params"]["response"], guard))
         }
-        Some("Network.requestWillBeSent") if !allow_private => {
-            guard::blocked_peer(&event["params"]["redirectResponse"])
-        }
+        Some("Network.requestWillBeSent") => policy
+            .is_some_and(|guard| guard::blocked_peer(&event["params"]["redirectResponse"], guard)),
         _ => false,
     }
 }
@@ -245,7 +244,7 @@ impl Tab {
             let result = async {
                 let events = tab
                     .cdp
-                    .subscribe(id.clone(), None, tab.closed.clone(), tab.allow_private)
+                    .subscribe(id.clone(), None, tab.closed.clone(), tab.guard.clone())
                     .await?;
                 tab.enable_fetch(&id).await?;
                 tab.cdp
@@ -285,7 +284,7 @@ impl Tab {
         if action == Some(InterceptAction::Block)
             || (self.options.block_images && p["resourceType"] == "Image")
             || !matches!(
-                timeout(self.duration, guard::check(&url, self.allow_private)).await,
+                timeout(self.duration, guard::check(&url, self.guard.as_ref())).await,
                 Ok(Ok(_))
             )
         {
@@ -439,6 +438,7 @@ mod tests {
 
     #[test]
     fn rejects_rebound_peers_and_crash_events() {
+        let guard = crate::net_guard::NetGuard::default();
         for peer in [
             "127.0.0.1",
             "10.0.0.1",
@@ -447,14 +447,14 @@ mod tests {
             "169.254.169.254",
         ] {
             let event = json!({"method":"Network.responseReceived","params":{"response":{"remoteIPAddress":peer}}});
-            assert!(terminal(&event, false));
-            assert!(!terminal(&event, true));
+            assert!(terminal(&event, Some(&guard)));
+            assert!(!terminal(&event, None));
         }
         assert!(!terminal(
             &json!({"method":"Network.responseReceived","params":{"response":{"remoteIPAddress":"8.8.8.8"}}}),
-            false
+            Some(&guard)
         ));
-        assert!(terminal(&json!({"method":"Inspector.targetCrashed"}), true));
+        assert!(terminal(&json!({"method":"Inspector.targetCrashed"}), None));
     }
 
     #[test]

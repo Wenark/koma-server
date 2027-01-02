@@ -13,9 +13,13 @@ Open work and claims: `docs/MAP.md`. Decisions: ADRs in `docs/DECISIONS.md` are 
 
 ## Standing Rules
 - **Ponytail:** smallest complete diff, reuse existing modules, no speculative abstractions; end each turn with 1–2 lines on what was skipped and any risk.
-- **No comments:** do not write code comments (`//`, `///`, `//!`, `/* */`, `#`) in code you write. Exceptions: the markers rust-anything requires (`// INFALLIBLE: <why>`, `// SAFETY: <why>`), `#!` shebangs, and files rust-anything generates. Comments drift and mislead agents.
+- **No comments.** No comments are permitted in Rust or Python source files (except `#!` shebangs).
+- **Do not loosen lints:** never weaken `Cargo.toml`, `clippy.toml`, `pyproject.toml`, or add `#[allow(...)]` to silence checks. New crates must set `[lints] workspace = true`.
 - **Lint configs (user-set, do not loosen):** `pyproject.toml` (ty: all rules error; ruff E,F,B,I,UP,ANN,RUF), clippy `unwrap_used`/`expect_used`/`panic`/`todo`/`unimplemented` = deny in every crate (`clippy.toml` allows them only in tests).
-- **Rust:** zero `unsafe`, zero production `.unwrap()` / `.expect()` / `panic!()` (except `// INFALLIBLE:` cases gate accepts), zero pedantic warnings, functions < 100 lines. New crates set `unsafe_code = "forbid"` and `clippy::pedantic` in `[lints]`.
+- **Error handling:** do not silently drop `Result`s (`let _ = ...`, `.ok()`, `.unwrap_or_default()`) on stateful/persistence paths, and propagate typed errors (`?` / `Error::from`) instead of erasing to `String`.
+- **Async hygiene:** no blocking I/O (`std::fs`, sync config/prefs writes, `std::thread::sleep`) in `async fn`; use `tokio::fs` or `spawn_blocking`.
+- **Rust:** zero `unsafe`, zero production `.unwrap()` / `.expect()` / `panic!()`, zero pedantic warnings, functions < 100 lines. Use `cargo add` and `cargo remove` for dependencies.
+- **Python.** Use Ruff and ty exclusively. No mypy or Pyright.
 - **Idioms:** write Rust, not Kotlin: the idiom lints in each `[lints.clippy]` hold under `-D warnings`; run `ast-grep scan core/src app/src source-api/src` from the repo root (rules in `rules/`, history in `docs/archive/AUDIT.md`). No `get_` on field-like accessors, no `*Manager`/`*Service`/`*Helper` type names, module `Error` enums instead of `Result<_, String>` except at the WIT boundary.
 - **Agent reports:** paste the raw last lines of `cargo clippy --all-targets -- -D warnings` and the `test result` lines verbatim; a summary saying "pass" is not accepted (agents twice reported clippy clean while `map_unwrap_or`/`assigning_clones` failed).
 - **Proof:** a unit is done only when `gate` passes and `app replay` stays 100%. Never edit a recorded case, waive, attest or bind obligations: those are the user's decisions. Run `obligations` with `--lang kotlin` (ADR-015).
@@ -23,11 +27,9 @@ Open work and claims: `docs/MAP.md`. Decisions: ADRs in `docs/DECISIONS.md` are 
 - **Git Commits:** Never run `git commit` or `git push` automatically after completing edits or fixes. Leave changes unstaged/uncommitted in the working tree and wait for explicit user approval to commit so related fixes can be bundled cleanly.
 
 ## Verification Gates (Run Before Every Commit)
-From the repo root:
+From the repo root (Windows: `py -3 scripts/check.py` or `python scripts/check.py`):
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+python3 scripts/check.py
 ```
 
 ## Known Toolchain & Crate Gotchas
@@ -48,3 +50,8 @@ cargo test --workspace
 ## Resume Checklist
 1. `git status` on `main`.
 2. Check `docs/MAP.md` and relevant ADRs in `docs/DECISIONS.md` / `docs/research/`, then wait for the user's direction.
+
+## Knowledge Graph (graphify)
+- A prebuilt knowledge graph lives in `graphify-out/` (`GRAPH_REPORT.md`, `graph.json`, `graph.html`).
+- For architectural, cross-module, or "what calls/connects to X?" questions, check `graphify-out/GRAPH_REPORT.md` or run `graphify query "<question>"` (or `graphify path "<A>" "<B>"` / `graphify explain "<node>"`) before grepping raw files.
+- Code changes auto-refresh the graph via the git `post-commit` hook; for doc changes, run `/graphify . --update`.

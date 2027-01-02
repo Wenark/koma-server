@@ -162,7 +162,7 @@ impl Running {
         let context = self.context.clone();
         let created = Arc::clone(&self.created);
         let mut events = cdp
-            .subscribe(String::new(), None, CancellationToken::new(), true)
+            .subscribe(String::new(), None, CancellationToken::new(), None)
             .await?;
         self.monitor.spawn(async move {
             while let Some(event) = events.recv().await {

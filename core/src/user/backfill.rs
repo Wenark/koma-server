@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::db::Connection;
@@ -38,26 +38,34 @@ pub fn save_user_settings_backfill_file(
 
 pub async fn apply_user_settings_backfill_file(dir: &Path, conn: &Connection) -> Result<()> {
     let file = backfill_file(dir);
-    if !file.exists() {
-        return Ok(());
-    }
-    let text = fs::read_to_string(&file)?;
-    let Ok(values) = serde_json::from_str::<BTreeMap<String, Value>>(&text) else {
-        return Ok(());
+    let text = match tokio::fs::read_to_string(&file).await {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
     };
+    let values = serde_json::from_str::<BTreeMap<String, Value>>(&text)
+        .map_err(|error| Error::Decode(error.to_string()))?;
+    let mut updates = Vec::new();
     for (key, value) in &values {
         let Some(setting) = settings::get(key) else {
             continue;
         };
         let raw = raw_value(value);
-        let Ok(decoded) = settings::decode(setting, &raw) else {
-            continue;
-        };
+        let decoded = settings::decode(setting, &raw)?;
         if decoded != setting.default_value() {
-            let _ = settings::set(conn, 1, setting, &decoded).await;
+            updates.push((setting, decoded));
         }
     }
-    fs::remove_file(&file)?;
+    if !updates.is_empty() {
+        crate::db::in_scope(conn, async |conn| {
+            for (setting, decoded) in &updates {
+                settings::set(conn, 1, setting, decoded).await?;
+            }
+            Ok::<(), Error>(())
+        })
+        .await?;
+    }
+    tokio::fs::remove_file(&file).await?;
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
 
@@ -26,6 +26,12 @@ pub trait KeyValueStore: Send + Sync {
     fn put_bool(&self, key: &str, value: bool);
 
     fn apply_batch(&self, ops: Vec<StoreOp>) {
+        if let Err(error) = self.try_apply_batch(ops) {
+            eprintln!("Saving tracker settings failed: {error}");
+        }
+    }
+
+    fn try_apply_batch(&self, ops: Vec<StoreOp>) -> io::Result<()> {
         for op in ops {
             match op {
                 StoreOp::PutString(key, value) => self.put_string(&key, value),
@@ -33,6 +39,7 @@ pub trait KeyValueStore: Send + Sync {
                 StoreOp::Remove(key) => self.remove(&key),
             }
         }
+        Ok(())
     }
 }
 
@@ -56,41 +63,52 @@ impl MemoryStore {
 
 impl KeyValueStore for MemoryStore {
     fn get_string(&self, key: &str) -> Option<String> {
-        self.values
-            .lock()
-            .ok()
-            .and_then(|values| match values.get(key) {
-                Some(StoredValue::String(value)) => Some(value.clone()),
-                _ => None,
-            })
+        let values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        match values.get(key) {
+            Some(StoredValue::String(value)) => Some(value.clone()),
+            _ => None,
+        }
     }
 
     fn put_string(&self, key: &str, value: String) {
-        if let Ok(mut values) = self.values.lock() {
-            values.insert(key.to_owned(), StoredValue::String(value));
-        }
+        let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        values.insert(key.to_owned(), StoredValue::String(value));
     }
 
     fn remove(&self, key: &str) {
-        if let Ok(mut values) = self.values.lock() {
-            values.remove(key);
-        }
+        let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        values.remove(key);
     }
 
     fn get_bool(&self, key: &str) -> Option<bool> {
-        self.values
-            .lock()
-            .ok()
-            .and_then(|values| match values.get(key) {
-                Some(StoredValue::Bool(value)) => Some(*value),
-                _ => None,
-            })
+        let values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        match values.get(key) {
+            Some(StoredValue::Bool(value)) => Some(*value),
+            _ => None,
+        }
     }
 
     fn put_bool(&self, key: &str, value: bool) {
-        if let Ok(mut values) = self.values.lock() {
-            values.insert(key.to_owned(), StoredValue::Bool(value));
+        let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        values.insert(key.to_owned(), StoredValue::Bool(value));
+    }
+
+    fn try_apply_batch(&self, ops: Vec<StoreOp>) -> io::Result<()> {
+        let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        for op in ops {
+            match op {
+                StoreOp::PutString(key, value) => {
+                    values.insert(key, StoredValue::String(value));
+                }
+                StoreOp::PutBool(key, value) => {
+                    values.insert(key, StoredValue::Bool(value));
+                }
+                StoreOp::Remove(key) => {
+                    values.remove(&key);
+                }
+            }
         }
+        Ok(())
     }
 }
 
@@ -109,18 +127,20 @@ impl FileStore {
         })
     }
 
-    fn update(&self, change: impl FnOnce(&mut SharedPrefs) -> bool) {
-        let Ok(mut prefs) = self.prefs.lock() else {
-            return;
-        };
+    fn try_update(&self, change: impl FnOnce(&mut SharedPrefs) -> bool) -> io::Result<()> {
+        let mut prefs = self.prefs.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = prefs.clone();
         if change(&mut next) {
-            if let Err(error) = next.save() {
-                eprintln!("Saving tracker settings failed: {error}");
-                return;
-            }
+            next.save()?;
             self.snapshot.store(Arc::new(next.snapshot()));
             *prefs = next;
+        }
+        Ok(())
+    }
+
+    fn update(&self, change: impl FnOnce(&mut SharedPrefs) -> bool) {
+        if let Err(error) = self.try_update(change) {
+            eprintln!("Saving tracker settings failed: {error}");
         }
     }
 }
@@ -150,8 +170,8 @@ impl KeyValueStore for FileStore {
         self.put_string(key, value.to_string());
     }
 
-    fn apply_batch(&self, ops: Vec<StoreOp>) {
-        self.update(|prefs| {
+    fn try_apply_batch(&self, ops: Vec<StoreOp>) -> io::Result<()> {
+        self.try_update(|prefs| {
             let mut changed = false;
             for op in ops {
                 match op {
@@ -161,7 +181,7 @@ impl KeyValueStore for FileStore {
                 }
             }
             changed
-        });
+        })
     }
 }
 
@@ -218,6 +238,20 @@ impl KeyValueStore for PreferenceStore {
             Self::File(store) => store.put_bool(key, value),
         }
     }
+
+    fn apply_batch(&self, ops: Vec<StoreOp>) {
+        match self {
+            Self::Memory(store) => store.apply_batch(ops),
+            Self::File(store) => store.apply_batch(ops),
+        }
+    }
+
+    fn try_apply_batch(&self, ops: Vec<StoreOp>) -> io::Result<()> {
+        match self {
+            Self::Memory(store) => store.try_apply_batch(ops),
+            Self::File(store) => store.try_apply_batch(ops),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -258,6 +292,20 @@ impl TrackerPreferences {
             .unwrap_or(false)
     }
 
+    pub fn try_set_track_credentials(
+        &self,
+        user_id: i32,
+        tracker_id: i32,
+        username: &str,
+        password: &str,
+    ) -> io::Result<()> {
+        self.store.try_apply_batch(vec![
+            StoreOp::PutString(track_username_key(user_id, tracker_id), username.to_owned()),
+            StoreOp::PutString(track_password_key(user_id, tracker_id), password.to_owned()),
+            StoreOp::PutBool(track_token_expired_key(user_id, tracker_id), false),
+        ])
+    }
+
     pub fn set_track_credentials(
         &self,
         user_id: i32,
@@ -277,6 +325,23 @@ impl TrackerPreferences {
         self.store
             .get_string(&track_token_key(user_id, tracker_id))
             .unwrap_or_default()
+    }
+
+    pub fn try_set_track_token(
+        &self,
+        user_id: i32,
+        tracker_id: i32,
+        token: Option<&str>,
+    ) -> io::Result<()> {
+        let key = track_token_key(user_id, tracker_id);
+        let token_op = match token {
+            Some(token) => StoreOp::PutString(key, token.to_owned()),
+            None => StoreOp::Remove(key),
+        };
+        self.store.try_apply_batch(vec![
+            token_op,
+            StoreOp::PutBool(track_token_expired_key(user_id, tracker_id), false),
+        ])
     }
 
     pub fn set_track_token(&self, user_id: i32, tracker_id: i32, token: Option<&str>) {
@@ -301,6 +366,18 @@ impl TrackerPreferences {
         self.store
             .get_string(&score_type_key(user_id, tracker_id))
             .unwrap_or_else(|| POINT_10.to_owned())
+    }
+
+    pub fn try_set_score_type(
+        &self,
+        user_id: i32,
+        tracker_id: i32,
+        score_type: &str,
+    ) -> io::Result<()> {
+        self.store.try_apply_batch(vec![StoreOp::PutString(
+            score_type_key(user_id, tracker_id),
+            score_type.to_owned(),
+        )])
     }
 
     pub fn set_score_type(&self, user_id: i32, tracker_id: i32, score_type: &str) {
@@ -353,4 +430,36 @@ fn failed_write_is_invisible_and_retryable() {
     std::fs::remove_file(parent).unwrap();
     store.put_bool("test", true);
     assert_eq!(FileStore::open(path).unwrap().get_bool("test"), Some(true));
+}
+
+#[test]
+fn preference_store_try_batch_propagates_save_error_and_is_atomic() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("settings");
+    let path = parent.join("tracker.xml");
+    let store = Arc::new(FileStore::open(path.clone()).unwrap());
+    let prefs = TrackerPreferences::new(store);
+    std::fs::write(&parent, b"blocker").unwrap();
+
+    assert!(
+        prefs
+            .try_set_track_credentials(1, 2, "alice", "secret")
+            .is_err()
+    );
+    assert_eq!(prefs.track_username(1, 2), "");
+    assert_eq!(prefs.track_password(1, 2), "");
+
+    std::fs::remove_file(parent).unwrap();
+    prefs
+        .try_set_track_credentials(1, 2, "alice", "secret")
+        .unwrap();
+    let reopened = FileStore::open(path).unwrap();
+    assert_eq!(
+        reopened.get_string(&track_username_key(1, 2)).as_deref(),
+        Some("alice")
+    );
+    assert_eq!(
+        reopened.get_string(&track_password_key(1, 2)).as_deref(),
+        Some("secret")
+    );
 }

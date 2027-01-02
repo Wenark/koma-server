@@ -867,15 +867,8 @@ impl DownloadQueue {
     }
 
     pub async fn get_old_status(&self, status: &DownloadStatus) -> Result<OldDownloadStatus> {
-        let manga_ids: Vec<i32> =
-            unique_preserving_order(&status.queue.iter().map(|i| i.manga_id).collect::<Vec<_>>());
-        let chapter_ids: Vec<i32> = unique_preserving_order(
-            &status
-                .queue
-                .iter()
-                .map(|i| i.chapter_id)
-                .collect::<Vec<_>>(),
-        );
+        let manga_ids = unique_preserving_order(status.queue.iter().map(|item| item.manga_id));
+        let chapter_ids = unique_preserving_order(status.queue.iter().map(|item| item.chapter_id));
         let conn = self.db.connection();
         let mangas = fetch_manga_summaries_batch(&conn, &manga_ids).await?;
         let chapters = fetch_chapters_basic_batch(&conn, &chapter_ids).await?;
@@ -917,7 +910,7 @@ impl DownloadQueue {
         if chapter_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let unique_ids = unique_preserving_order(chapter_ids);
+        let unique_ids = unique_preserving_order(chapter_ids.iter().copied());
         let conn = self.db.connection();
         let is_downloaded_by_id = fetch_chapter_downloaded_flags(&conn, &unique_ids).await?;
 
@@ -960,7 +953,7 @@ impl DownloadQueue {
         if chapter_ids.is_empty() {
             return Ok(());
         }
-        let unique_ids = unique_preserving_order(chapter_ids);
+        let unique_ids = unique_preserving_order(chapter_ids.iter().copied());
         let conn = self.db.connection();
         let mut rows_data = fetch_enqueue_rows_batch(&conn, &unique_ids).await?;
         if restoring {
@@ -987,7 +980,7 @@ impl DownloadQueue {
         if chapter_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let unique_ids = unique_preserving_order(chapter_ids);
+        let unique_ids = unique_preserving_order(chapter_ids.iter().copied());
         let conn = self.db.connection();
         in_scope(&conn, async |conn| {
             clear_download_requests_batch(conn, user_id, &unique_ids).await
@@ -1071,10 +1064,12 @@ impl DownloadQueue {
     }
 }
 
-fn unique_preserving_order(ids: &[i32]) -> Vec<i32> {
-    let mut seen = HashSet::with_capacity(ids.len());
-    let mut out = Vec::with_capacity(ids.len());
-    for &id in ids {
+fn unique_preserving_order(ids: impl IntoIterator<Item = i32>) -> Vec<i32> {
+    let ids = ids.into_iter();
+    let lower = ids.size_hint().0;
+    let mut seen = HashSet::with_capacity(lower);
+    let mut out = Vec::with_capacity(lower);
+    for id in ids {
         if seen.insert(id) {
             out.push(id);
         }

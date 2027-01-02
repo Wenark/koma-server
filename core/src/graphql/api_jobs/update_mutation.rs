@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use async_graphql::{Context, Error, InputObject, Object, Result, SimpleObject};
+use async_graphql::{Context, InputObject, Object, Result, SimpleObject};
 
 use crate::graphql::context::{db_connection, require_user_id};
 use crate::graphql::directives::RequireAuth;
@@ -63,9 +63,7 @@ async fn queue_categories(
     categories_filter: Option<&[i32]>,
 ) -> Result<()> {
     let conn = db_connection(ctx).await?;
-    let all_categories = get_category_list(&conn, user_id, true)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let all_categories = get_category_list(&conn, user_id, true).await?;
     let filtered = all_categories
         .into_iter()
         .filter(|cat| categories_filter.is_none_or(|ids| ids.contains(&cat.id)))
@@ -73,8 +71,7 @@ async fn queue_categories(
     let force_all = categories_filter.is_some_and(|ids| !ids.is_empty());
     updater
         .add_categories_to_update_queue(user_id, filtered, Some(true), force_all, false)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+        .await?;
     Ok(())
 }
 

@@ -25,7 +25,7 @@ impl Thumbnails<'_> {
         let file = self
             .existing_download(manga_id)
             .ok_or(Error::MissingThumbnail)?;
-        get_cached_image_response(&file, &self.download_base(manga_id)).map_err(Error::Storage)
+        get_cached_image_response(&file, &self.download_base(manga_id)).map_err(Error::from)
     }
 
     pub async fn download(&self, manga: &MangaRow) -> Result<bool, Error> {

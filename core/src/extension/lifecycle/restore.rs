@@ -32,12 +32,18 @@ async fn install_one(
         );
         return false;
     }
-    let _ = conn
+    if let Err(error) = conn
         .execute(
             "UPDATE extension SET has_update = 0, is_obsolete = 0, store_index_url = COALESCE(store_index_url, ?1) WHERE pkg_name = ?2",
             (index_url, extension.package_name.as_str()),
         )
-        .await;
+        .await
+    {
+        eprintln!(
+            "Warning: backup restore could not update metadata for {}: {error}",
+            extension.package_name
+        );
+    }
     true
 }
 

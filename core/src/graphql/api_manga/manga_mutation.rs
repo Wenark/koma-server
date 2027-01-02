@@ -163,13 +163,8 @@ async fn load_manga_by_id(conn: &Connection, user_id: i32, id: i32) -> Result<Ma
     );
     let mut rows = conn
         .query(&sql, (i64::from(user_id), i64::from(id)))
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
-    match rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+        .await?;
+    match rows.next().await? {
         Some(row) => MangaType::from_row(&row).map_err(Error::from),
         None => Err(Error::new(format!("Manga not found: {id}"))),
     }
@@ -188,17 +183,10 @@ async fn load_mangas_by_ids(
         "SELECT {} FROM manga LEFT JOIN mangauser ON manga.id = mangauser.manga AND mangauser.user_id = ? WHERE {in_clause}",
         MangaType::SELECT_COLUMNS
     );
-    let mut rows = conn
-        .query(&sql, [i64::from(user_id)])
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mut rows = conn.query(&sql, [i64::from(user_id)]).await?;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|err| Error::new(err.to_string()))?
-    {
+    while let Some(row) = rows.next().await? {
         let manga = MangaType::from_row(&row).map_err(Error::from)?;
         if seen.insert(manga.id) {
             out.push(manga);
@@ -239,7 +227,7 @@ async fn apply_manga_patch(
         Ok(())
     })
     .await
-    .map_err(|err| Error::new(err.to_string()))?;
+    ?;
     Ok(())
 }
 
@@ -289,9 +277,7 @@ async fn queue_library_side_effects(
         return Ok(());
     }
     let updater = ctx.data::<Arc<Updater>>()?;
-    let mangas = get_uninitialized_mangas_by_ids(conn, user_id, ids)
-        .await
-        .map_err(|err| Error::new(err.to_string()))?;
+    let mangas = get_uninitialized_mangas_by_ids(conn, user_id, ids).await?;
     updater.add_mangas_to_queue(mangas, Some(user_id)).await;
     let gql = gql_context(ctx)?;
     let registry = ctx.data::<Arc<SourceRegistry>>()?;
@@ -385,9 +371,7 @@ impl MangaMutation {
                 let user_id = require_user_id(ctx)?;
                 let conn = db_connection(ctx).await?;
                 let registry = ctx.data::<Arc<SourceRegistry>>()?;
-                update_manga_and_chapters(&conn, registry, input.id, true, false, None)
-                    .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                update_manga_and_chapters(&conn, registry, input.id, true, false, None).await?;
                 let manga = load_manga_by_id(&conn, user_id, input.id).await?;
                 Ok(Some(FetchMangaPayload {
                     client_mutation_id: input.client_mutation_id,
@@ -433,12 +417,12 @@ impl MangaMutation {
             let mut rows = conn
                 .query(&chapters_sql, (i64::from(user_id), i64::from(input.id)))
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                ?;
             let mut chapters = Vec::new();
             while let Some(row) = rows
                 .next()
                 .await
-                .map_err(|err| Error::new(err.to_string()))?
+                ?
             {
                 chapters.push(ChapterType::from_row(&row).map_err(Error::from)?);
             }
@@ -468,8 +452,7 @@ impl MangaMutation {
                     &input.meta.key,
                     &input.meta.value,
                 )
-                .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                .await?;
                 Ok(Some(SetMangaMetaPayload {
                     client_mutation_id: input.client_mutation_id,
                     meta: MangaMetaType {
@@ -502,11 +485,11 @@ impl MangaMutation {
                     ),
                 )
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                ?;
             let meta = match rows
                 .next()
                 .await
-                .map_err(|err| Error::new(err.to_string()))?
+                ?
             {
                 Some(row) => Some(MangaMetaType::from_row(&row).map_err(Error::from)?),
                 None => None,
@@ -521,7 +504,7 @@ impl MangaMutation {
                 ),
             )
             .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            ?;
             let manga = load_manga_by_id(&conn, user_id, input.manga_id).await?;
             Ok(Some(DeleteMangaMetaPayload {
                 client_mutation_id: input.client_mutation_id,
@@ -553,7 +536,7 @@ impl MangaMutation {
             }
             modify_mangas_metas(&conn, user_id, &meta_by_manga_id)
                 .await
-                .map_err(|err| Error::new(err.to_string()))?;
+                ?;
             let all_manga_ids: Vec<i32> = meta_by_manga_id.keys().copied().collect();
             let all_keys: Vec<String> = all_keys_set.into_iter().collect();
             let mut updated_metas = Vec::new();
@@ -570,11 +553,11 @@ impl MangaMutation {
                 let mut rows = conn
                     .query(&sql, params)
                     .await
-                    .map_err(|err| Error::new(err.to_string()))?;
+                    ?;
                 while let Some(row) = rows
                     .next()
                     .await
-                    .map_err(|err| Error::new(err.to_string()))?
+                    ?
                 {
                     updated_metas.push(MangaMetaType::from_row(&row).map_err(Error::from)?);
                 }
@@ -617,22 +600,13 @@ impl MangaMutation {
                         let select_sql = format!(
                             "SELECT meta_key, value, manga_ref FROM mangameta WHERE {where_clause}"
                         );
-                        let mut rows = conn
-                            .query(&select_sql, params.clone())
-                            .await
-                            .map_err(|err| Error::new(err.to_string()))?;
-                        while let Some(row) = rows
-                            .next()
-                            .await
-                            .map_err(|err| Error::new(err.to_string()))?
-                        {
+                        let mut rows = conn.query(&select_sql, params.clone()).await?;
+                        while let Some(row) = rows.next().await? {
                             deleted_metas.push(MangaMetaType::from_row(&row).map_err(Error::from)?);
                         }
                         drop(rows);
                         let delete_sql = format!("DELETE FROM mangameta WHERE {where_clause}");
-                        conn.execute(&delete_sql, params)
-                            .await
-                            .map_err(|err| Error::new(err.to_string()))?;
+                        conn.execute(&delete_sql, params).await?;
                     }
                 }
                 let mangas = load_mangas_by_ids(&conn, user_id, &all_manga_ids).await?;

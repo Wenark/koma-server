@@ -287,7 +287,7 @@ async fn prepare_running(
         running.shutdown.shutdown(BACKGROUND_DRAIN_TIMEOUT).await;
         return Prepared::Outcome(settle_pending(commands, quit));
     }
-    let listener = match bind_listener(running.port) {
+    let listener = match bind_listener(&running.ip, running.port) {
         Ok(listener) => listener,
         Err(error) => {
             running.shutdown.shutdown(BACKGROUND_DRAIN_TIMEOUT).await;
@@ -448,9 +448,20 @@ fn settle_pending(
     }
 }
 
-fn bind_listener(port: u16) -> Result<TcpListener, Error> {
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let socket = TcpSocket::new_v4().map_err(Error::Bind)?;
+fn bind_listener(host: &str, port: u16) -> Result<TcpListener, Error> {
+    let ip = host.parse().map_err(|error| {
+        Error::Bind(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid server.ip {host:?}: {error}"),
+        ))
+    })?;
+    let addr = SocketAddr::new(ip, port);
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()
+    } else {
+        TcpSocket::new_v6()
+    }
+    .map_err(Error::Bind)?;
     #[cfg(unix)]
     let _ = socket.set_reuseaddr(true);
     let _ = socket.set_keepalive(true);
@@ -467,8 +478,13 @@ async fn serve(
         let _ = tcp.set_nodelay(true);
     });
     let drain_token = token.clone();
-    let serving =
-        axum::serve(listener, running.router).with_graceful_shutdown(token.cancelled_owned());
+    let serving = axum::serve(
+        listener,
+        running
+            .router
+            .into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(token.cancelled_owned());
     let serve_result = tokio::select! {
         served = std::future::IntoFuture::into_future(serving) => served.map_err(Error::Serve),
         () = async move {

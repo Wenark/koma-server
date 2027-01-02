@@ -1,15 +1,15 @@
-use axum::http::header::{LOCATION, WWW_AUTHENTICATE};
+use axum::http::header::{AUTHORIZATION, LOCATION, RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
 use super::error::text;
 use super::request::{basic_credentials, url_encode};
-use super::{ServerDeps, Session};
-use crate::user::jwt::AuthMode;
+use super::{LoginGuard, LoginScope, ServerDeps, Session};
+use crate::config::ServerConfig;
+use crate::user::jwt::{AuthMode, session_valid};
 use crate::webui;
 
-#[allow(clippy::struct_excessive_bools)]
 pub struct GateInput<'a> {
     pub method: &'a Method,
     pub path: &'a str,
@@ -35,18 +35,46 @@ pub fn is_api(subpath: &str, path: &str) -> bool {
 }
 
 #[must_use]
-pub fn basic_valid(deps: &ServerDeps, headers: &HeaderMap) -> bool {
-    basic_credentials(headers).is_some_and(|(user, password)| {
-        let user_ok = deps
-            .config
-            .with_str("authUsername", |expected| expected == user)
-            .unwrap_or(user.is_empty());
-        let password_ok = deps
-            .config
-            .with_str("authPassword", |expected| expected == password)
-            .unwrap_or(password.is_empty());
-        user_ok && password_ok
-    })
+pub fn basic_valid(config: &ServerConfig, headers: &HeaderMap) -> bool {
+    basic_credentials(headers)
+        .is_some_and(|(user, password)| credentials_match(config, &user, &password))
+}
+
+pub(super) fn too_many_attempts(wait: u64) -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(RETRY_AFTER, wait.to_string())],
+        "Too many failed logins",
+    )
+        .into_response()
+}
+
+pub(super) fn check_basic(
+    config: &ServerConfig,
+    headers: &HeaderMap,
+    mode: AuthMode,
+    guard: &LoginGuard,
+) -> Result<bool, u64> {
+    if mode == AuthMode::None
+        || !headers
+            .get(AUTHORIZATION)
+            .is_some_and(|value| value.as_bytes().starts_with(b"Basic "))
+    {
+        return Ok(false);
+    }
+    let attempt = guard.begin(LoginScope::Basic)?;
+    let valid = basic_valid(config, headers);
+    if !valid {
+        attempt.fail();
+    }
+    Ok(valid)
+}
+
+pub(super) fn credentials_match(config: &ServerConfig, user: &str, password: &str) -> bool {
+    !user.is_empty()
+        && !password.is_empty()
+        && config.with_str("authUsername", |expected| expected == user) == Some(true)
+        && config.with_str("authPassword", |expected| expected == password) == Some(true)
 }
 
 pub fn before_matched(deps: &ServerDeps, session: &Session, input: &GateInput<'_>) -> Gate {
@@ -56,7 +84,7 @@ pub fn before_matched(deps: &ServerDeps, session: &Session, input: &GateInput<'_
         }
         return basic_gate(input.mode, input.basic_valid);
     }
-    if !requires_authentication(input.method, input.path) {
+    if !requires_authentication(input.method, input.path, input.subpath) {
         return Gate::Continue(Vec::new());
     }
     if input.mode == AuthMode::SimpleLogin && !cookie_valid(deps, session) && !input.api {
@@ -68,10 +96,13 @@ pub fn before_matched(deps: &ServerDeps, session: &Session, input: &GateInput<'_
     Gate::Continue(csrf_cookie(input.mode, session, input.subpath))
 }
 
-fn requires_authentication(method: &Method, path: &str) -> bool {
-    let is_manifest = ["site.webmanifest", "manifest.json", "login.html"]
+fn requires_authentication(method: &Method, path: &str, subpath: &str) -> bool {
+    let is_manifest = ["/site.webmanifest", "/manifest.json", "/login.html"]
         .iter()
-        .any(|name| path.ends_with(*name));
+        .any(|name| {
+            path == *name
+                || (webui::is_defined(subpath) && path == webui::maybe_add_as_prefix(subpath, name))
+        });
     let is_page_icon = path.strip_prefix('/').is_some_and(|rest| {
         !rest.contains('/')
             && [".png", ".jpg", ".ico"]
@@ -81,12 +112,8 @@ fn requires_authentication(method: &Method, path: &str) -> bool {
     *method != Method::OPTIONS && !is_page_icon && !is_manifest
 }
 
-fn cookie_valid(deps: &ServerDeps, session: &Session) -> bool {
-    session.get("logged-in").is_some_and(|user| {
-        deps.config
-            .with_str("authUsername", |expected| expected == user)
-            .unwrap_or(user.is_empty())
-    })
+pub(super) fn cookie_valid(deps: &ServerDeps, session: &Session) -> bool {
+    session_valid(&deps.config, session.get("logged-in").as_deref())
 }
 
 fn basic_gate(mode: AuthMode, valid: bool) -> Gate {

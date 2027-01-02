@@ -170,7 +170,7 @@ impl TrackMutationRoot {
         tracker
             .auth_callback(user_id, &input.callback_url)
             .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            .map_err(Error::from)?;
         let tracker_type = tracker_to_type(tracker.as_ref(), manager, user_id);
         Ok(LoginTrackerOAuthPayload {
             client_mutation_id: input.client_mutation_id,
@@ -197,7 +197,7 @@ impl TrackMutationRoot {
         tracker
             .login_impl(user_id, &input.username, &input.password)
             .await
-            .map_err(|err| Error::new(err.to_string()))?;
+            .map_err(Error::from)?;
         let tracker_type = tracker_to_type(tracker.as_ref(), manager, user_id);
         Ok(LoginTrackerCredentialsPayload {
             client_mutation_id: input.client_mutation_id,
@@ -226,10 +226,7 @@ impl TrackMutationRoot {
                 "Cannot logout of a tracker that is not logged-in",
             ));
         }
-        tracker
-            .logout(user_id)
-            .await
-            .map_err(|err| Error::new(err.to_string()))?;
+        tracker.logout(user_id).await.map_err(Error::from)?;
         let tracker_type = tracker_to_type(tracker.as_ref(), manager, user_id);
         Ok(LogoutTrackerPayload {
             client_mutation_id: input.client_mutation_id,

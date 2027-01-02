@@ -5,7 +5,7 @@ use crate::graphql::directives::RequireAuth;
 use crate::graphql::types::WebUIUpdateStatus;
 use crate::webui::{UpdateState, WebUiFlavor};
 
-use super::info_webui::{WebUiControl, gql_status, web_ui, web_ui_error, within_web_ui_timeout};
+use super::info_webui::{WebUiControl, gql_status, web_ui, within_web_ui_timeout};
 
 #[derive(Clone, Debug, Default, InputObject)]
 #[graphql(name = "WebUIUpdateInput")]
@@ -39,10 +39,7 @@ async fn update_web_ui(
         return Ok(payload(client_mutation_id, current));
     }
     let flavor: WebUiFlavor = manager.flavor();
-    let (version, update_available) = manager
-        .is_update_available(flavor, false)
-        .await
-        .map_err(|err| web_ui_error(&err))?;
+    let (version, update_available) = manager.is_update_available(flavor, false).await?;
     if !update_available {
         let state = if version.is_empty() {
             UpdateState::Error

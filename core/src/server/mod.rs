@@ -7,6 +7,7 @@ mod login;
 mod middleware;
 mod request;
 mod session;
+mod throttle;
 pub(crate) mod unmatched;
 
 #[cfg(test)]
@@ -29,11 +30,14 @@ use tower_http::compression::predicate::{Predicate, SizeAbove};
 use crate::config::ServerConfig;
 use crate::opds::i18n::Localization;
 
+pub(crate) use auth::basic_valid;
 pub use error::ServerError;
 pub use extensions::{BasicAuthValid, CsrfCheck, ResolvedUser};
 pub use request::{basic_credentials, cookie, url_encode};
 pub(crate) use request::{header_str, is_websocket_upgrade};
 pub use session::{Session, SessionStore};
+pub(crate) use throttle::{Attempt, Scope as LoginScope};
+pub use throttle::{LoginGuard, LoginThrottle};
 pub use unmatched::clear_asset_cache;
 
 pub type SharedWebRoot = Arc<ArcSwapOption<WebRoot>>;
@@ -55,6 +59,7 @@ pub struct ServerDeps {
     pub jwt_secret: Arc<str>,
     pub localization: Arc<Localization>,
     pub sessions: Arc<SessionStore>,
+    pub throttle: Arc<LoginThrottle>,
     pub web_root: SharedWebRoot,
 }
 
@@ -109,7 +114,8 @@ impl Predicate for TextContentType {
 }
 
 pub fn wrap(router: Router, deps: ServerDeps) -> Router {
-    let layered = router.layer(from_fn_with_state(deps, middleware::enforce));
+    let trusted: Arc<[ipnet::IpNet]> = throttle::trusted_proxies(&deps.config).into();
+    let layered = router.layer(from_fn_with_state((deps, trusted), middleware::enforce));
     Router::new()
         .fallback_service(layered)
         .layer(map_response(middleware::drop_allow))
